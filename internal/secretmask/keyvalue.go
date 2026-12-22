@@ -331,8 +331,18 @@ func (x Masker) maskAuthHeaders(s string) string {
 // maskHeaders masks Authorization, X-Api-Key and Cookie credentials, and the values of
 // variables named for a token (PAT, BOT).
 func (x Masker) maskHeaders(s string) string {
-	s = x.maskCookies(x.maskAuthHeaders(s))
-	return x.maskGroup(patVarRE, s, func(string) bool { return true })
+	// Each rule runs only on text that holds its word: this runs on every captured tool call.
+	lower := strings.ToLower(s)
+	if strings.Contains(lower, "authorization") || strings.Contains(lower, "api-key") || strings.Contains(lower, "apikey") {
+		s = x.maskAuthHeaders(s)
+	}
+	if strings.Contains(lower, "cookie") {
+		s = x.maskCookies(s)
+	}
+	if strings.Contains(s, "PAT") || strings.Contains(s, "BOT") {
+		s = x.maskGroup(patVarRE, s, func(string) bool { return true })
+	}
+	return s
 }
 
 // maskGroup masks the second group of each match of re when it looks opaque and want accepts
@@ -376,6 +386,9 @@ func (x Masker) maskCookies(s string) string {
 
 // maskArgFlags masks the value that follows a secret-named flag in an array of arguments.
 func (x Masker) maskArgFlags(s string) string {
+	if !strings.Contains(s, "-") {
+		return s
+	}
 	s = x.maskGroup(spaceFlagRE, s, func(flag string) bool {
 		return secretFlagRE.MatchString(strings.TrimLeft(normKey(flag), "_"))
 	})
