@@ -73,7 +73,9 @@ a pattern that skips matching Bash commands, in [Options](options.md).
 Redaction runs when a transcript line is read, before anything is stored, and again before
 the payload is built. It replaces secret-shaped strings, such as API keys and tokens, the
 password in a URL (`postgres://user:password@host`), and the value after a secret-looking
-key, such as `password=...` or `token: ...`, with a tag. The same input always gets the same
+key, such as `password=...` or `token: ...`, with a tag. It also masks the credential of an
+`Authorization` or `X-Api-Key` header, keeping the scheme word, and the value of a
+secret-named flag such as `--api-key` in a JSON `args` array. The same input always gets the same
 tag, and masking twice changes nothing more.
 
 The masker is the one [guardrails](../guardrails/secret-files.md) uses, with the same rules,

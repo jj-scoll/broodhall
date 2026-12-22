@@ -53,7 +53,7 @@ var (
 )
 
 func (x Masker) mask(s string, narrow bool) string {
-	lines := strings.Split(x.MaskShapes(s), "\n")
+	lines := strings.Split(x.maskArgFlags(x.maskAuthHeaders(x.MaskShapes(s))), "\n")
 	for i, l := range lines {
 		if narrow && goTestLineRE.MatchString(l) {
 			continue
@@ -177,9 +177,21 @@ func (x Masker) walkKeyValues(line string, narrow bool) string {
 		}
 		b.WriteString(line[:m[1]])
 		key, rest := line[m[2]:m[3]], line[m[1]:]
+		// A "--flag=value" string, as in a JSON args array, ends at its closing quote.
+		quotedFlag := key[0] == '-' && m[2] > 0 && line[m[2]-1] == '"' && line[m[3]:m[1]] == "="
 		line = rest
-		if !isSecretKey(key) {
+		if flag := key[0] == '-'; flag && quietFlagRE.MatchString(normKey(key)) ||
+			!isSecretKey(key) && !(flag && secretFlagRE.MatchString(strings.TrimLeft(normKey(key), "_"))) {
 			continue
+		}
+		if quotedFlag {
+			if end := closingQuote(`"`+rest) - 1; end > 0 {
+				if v := rest[:end]; maskable(v) {
+					b.WriteString(x.Tag("secret", v))
+					line = rest[end:]
+				}
+				continue
+			}
 		}
 		if q := rest[:min(1, len(rest))]; q == `"` || q == "'" {
 			if end := closingQuote(rest); end > 0 {
@@ -235,4 +247,61 @@ func closingQuote(s string) int {
 		}
 	}
 	return -1
+}
+
+var (
+	// authHeaderRE is an Authorization or X-Api-Key header and its credential: 1 the name and
+	// separator, 2 the quote that opens the value, 3 the scheme word, 4 the credential.
+	authHeaderRE = regexp.MustCompile(`(?i)(\b(?:(?:proxy-)?authorization|x-api-?key)["']?[ \t]*[:=][ \t]*)(["']?)((?:bearer|basic|token|apikey|api-key|bot)[ \t]+)?([^\s"',;()]+)`)
+	// argPairRE is a flag and its value as two strings of an array: "--api-key", "value".
+	argPairRE = regexp.MustCompile(`("(--?[A-Za-z][A-Za-z0-9_.-]*)"\s*,\s*")((?:[^"\\\n]|\\.)*)"`)
+	// secretFlagRE is a normalized flag name whose value is a credential.
+	secretFlagRE = regexp.MustCompile(`(?:^|_)(?:TOKEN|SECRET|PASSWORD|PASSWD|PASS|CREDENTIALS?|APIKEY|(?:API|ACCESS|SECRET|PRIVATE|AUTH)_KEY)$`)
+	// quietFlagRE is a flag about a secret-sounding thing that holds no secret.
+	quietFlagRE = regexp.MustCompile(`_(?:VERSION|LIMIT)$`)
+)
+
+// maskAuthHeaders masks the credential of an Authorization or X-Api-Key header, keeping the
+// scheme word. A value that is a whole quoted string is masked whatever it looks like; in
+// other text it must look opaque, so that "Authorization: required" stays.
+func (x Masker) maskAuthHeaders(s string) string {
+	var b strings.Builder
+	at := 0
+	for _, m := range authHeaderRE.FindAllStringSubmatchIndex(s, -1) {
+		from, to := m[8], m[9]
+		cred, quote := s[from:to], s[m[4]:m[5]]
+		wholeString := quote != "" && strings.HasPrefix(s[to:], quote) &&
+			(m[6] >= 0 || len(cred) >= 8 && strings.ContainsAny(cred, "0123456789"))
+		opaque := len(cred) >= 8 && strings.ContainsAny(cred, "0123456789") && !strings.HasPrefix(s[to:], "(")
+		if !maskable(cred) || placeholder(cred) || !wholeString && !opaque {
+			continue
+		}
+		b.WriteString(s[at:from])
+		b.WriteString(x.Tag("secret", cred))
+		at = to
+	}
+	return b.String() + s[at:]
+}
+
+// maskArgFlags masks the value that follows a secret-named flag in an array of arguments.
+func (x Masker) maskArgFlags(s string) string {
+	return argPairRE.ReplaceAllStringFunc(s, func(m string) string {
+		sub := argPairRE.FindStringSubmatch(m)
+		v := sub[3]
+		if !secretFlagRE.MatchString(strings.TrimLeft(normKey(sub[2]), "_")) || !maskable(v) || placeholder(v) {
+			return m
+		}
+		return sub[1] + x.Tag("secret", v) + `"`
+	})
+}
+
+// placeholder reports a value that stands for a credential without being one: a variable, a
+// <name>, a tag, another flag or a file path.
+func placeholder(v string) bool {
+	for _, p := range []string{"$", "<", "{", "[", "*", "-", "/", "~/", "./"} {
+		if strings.HasPrefix(v, p) {
+			return true
+		}
+	}
+	return false
 }
