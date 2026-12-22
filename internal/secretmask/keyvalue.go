@@ -207,9 +207,10 @@ func (x Masker) walkKeyValues(line string, narrow bool) string {
 			}
 		}
 		if bound != "" {
-			v := rest
-			if i := strings.IndexAny(rest, bound); i >= 0 {
-				v = rest[:i]
+			// A tag from an earlier pass is part of the value: its "]" does not end it.
+			v, from := rest, len(leadingTagRE.FindString(rest))
+			if i := strings.IndexAny(rest[from:], bound); i >= 0 {
+				v = rest[:from+i]
 			}
 			if v, keep := narrowToken(key, strings.TrimRight(v, `\`)); !keep && maskable(v) {
 				b.WriteString(x.Tag("secret", v))

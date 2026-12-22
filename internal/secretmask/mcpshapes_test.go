@@ -16,6 +16,8 @@ func TestMaskMCPHeaderAndFlagShapes(t *testing.T) {
 		"bearer in an args string":   {`{"args":["--header","Authorization: Bearer ` + letters + `"],"command":"npx"}`, letters, `"command":"npx"`},
 		"token, two items":           {`{"args":["--token","` + v + `"],"command":"npx"}`, v, `"command":"npx"`},
 		"token, one string":          {`{"args":["--token ` + v + `"],"command":"npx"}`, v, `"],"command":"npx"`},
+		"number-like JSON sibling":   {`{"x": 1, "password": "" , "api_key": ` + v + `, "y": 2}`, v, `, "y": 2}`},
+		"tag then more text":         {`{"password": [secret:abc123], "token": ` + v + `}`, v, `[secret:abc123], "token": [`},
 		"token on a command line":    {"server --token " + v + " --port 8080", v, " --port 8080"},
 		"cookie header":              {`{"headers":{"Cookie":"session=` + v + `; theme=dark"},"command":"npx"}`, v, `; theme=dark"},"command":"npx"`},
 		"cookie line":                {"Cookie: session=" + v, v, "Cookie: session=["},
