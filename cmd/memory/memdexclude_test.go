@@ -1,0 +1,260 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// Fixtures are synthetic.
+
+func exclCapture(t *testing.T, off, names []string) {
+	t.Helper()
+	old := captureCfg
+	t.Cleanup(func() { captureCfg = old })
+	captureCfg = captureSettings{Tools: true, Home: "/home/u", ExcludeDirs: off, NamesOnlyDirs: names}
+}
+
+// exclTurn is one whole turn in cwd: prompt, tool call, result and a closing reply with usage.
+func exclTurn(sess, cwd, tag string, sec int) string {
+	ts := func(n int) string { return tailTS(10, 0, sec+n) }
+	return fmt.Sprintf(`{"type":"user","uuid":"u%[1]s","sessionId":%[2]q,"cwd":%[3]q,"entrypoint":"cli","timestamp":%[4]q,"message":{"role":"user","content":"prompt %[1]s"}}`, tag, sess, cwd, ts(0)) + "\n" +
+		fmt.Sprintf(`{"type":"assistant","uuid":"a%[1]s","sessionId":%[2]q,"cwd":%[3]q,"entrypoint":"cli","timestamp":%[4]q,"message":{"role":"assistant","content":[{"type":"tool_use","id":"tool%[1]s","name":"Bash","input":{"command":"echo %[1]s"}}]}}`, tag, sess, cwd, ts(1)) + "\n" +
+		fmt.Sprintf(`{"type":"user","sessionId":%[2]q,"cwd":%[3]q,"entrypoint":"cli","timestamp":%[4]q,"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tool%[1]s","content":"out %[1]s"}]}}`, tag, sess, cwd, ts(2)) + "\n" +
+		fmt.Sprintf(`{"type":"assistant","uuid":"r%[1]s","sessionId":%[2]q,"cwd":%[3]q,"entrypoint":"cli","timestamp":%[4]q,"message":{"id":"msg%[1]s","role":"assistant","model":"claude-opus-5","stop_reason":"end_turn","usage":{"input_tokens":10,"output_tokens":5},"content":[{"type":"text","text":"reply %[1]s"}]}}`, tag, sess, cwd, ts(3)) + "\n"
+}
+
+// exclStored is every place a turn's text, project or counts can land, as "table=n" for the
+// tables that are not empty.
+func exclStored(t *testing.T, db *sql.DB) string {
+	t.Helper()
+	var out []string
+	for _, tbl := range []string{"sessions", "prompts", "tool_uses", "replies", "queue", "summary_requests", "api_usage", "summaries", "observations", "work_state", "project_aliases"} {
+		if n := tailCount(t, db, "SELECT count(*) FROM "+tbl); n > 0 {
+			out = append(out, fmt.Sprintf("%s=%d", tbl, n))
+		}
+	}
+	return strings.Join(out, " ")
+}
+
+func exclPrompts(t *testing.T, db *sql.DB) string {
+	t.Helper()
+	var s sql.NullString
+	if err := db.QueryRow(`SELECT string_agg(text, ',' ORDER BY text) FROM prompts`).Scan(&s); err != nil {
+		t.Fatal(err)
+	}
+	return s.String
+}
+
+func TestMemdExcludedDirStoresNothing(t *testing.T) {
+	real := t.TempDir()
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.MkdirAll(filepath.Join(real, "clients", "acme"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		dir, cwd string
+		off      bool
+	}{
+		"the directory":                {"/work/private", "/work/private", true},
+		"under it":                     {"/work/private", "/work/private/a/b", true},
+		"trailing slash on cwd":        {"/work/private", "/work/private/", true},
+		"same prefix":                  {"/work/private", "/work/privateer", false},
+		"symlinked cwd":                {filepath.Join(real, "clients"), filepath.Join(link, "clients", "acme"), true},
+		"symlinked setting":            {filepath.Join(link, "clients"), filepath.Join(real, "clients", "acme"), true},
+		"symlinked, directory removed": {filepath.Join(real, "clients"), filepath.Join(link, "clients", "gone"), true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			exclCapture(t, []string{tc.dir}, nil)
+			e := newTailEnv(t, "")
+			tailAppend(t, e.path("s.jsonl"), exclTurn("s", tc.cwd, "A", 0))
+			tailScan(t, e.tailer())
+			if got := exclStored(t, e.db); (got == "") != tc.off {
+				t.Errorf("stored %q, want off=%v", got, tc.off)
+			}
+		})
+	}
+}
+
+func TestMemdNamesOnlyDirKeepsPrompts(t *testing.T) {
+	exclCapture(t, nil, []string{"/work/private"})
+	e := newTailEnv(t, "")
+	tailAppend(t, e.path("s.jsonl"), exclTurn("s", "/work/private", "A", 0))
+	tailScan(t, e.tailer())
+	if got := exclPrompts(t, e.db); got != "prompt A" {
+		t.Errorf("prompts = %q", got)
+	}
+	if n := tailCount(t, e.db, `SELECT count(*) FROM tool_uses WHERE tool_name = 'Bash' AND coalesce(input,'') = '' AND coalesce(output,'') = ''`); n != 1 {
+		t.Errorf("name-only tool rows = %d, want 1", n)
+	}
+	if n := tailCount(t, e.db, `SELECT count(*) FROM queue`); n != 0 {
+		t.Errorf("queued = %d, want 0", n)
+	}
+}
+
+// A session that enters an excluded directory stores nothing from then on, also after it
+// leaves, across batches, daemon restarts and a file the tailer had skipped as old.
+func TestMemdExcludedSessionStaysOff(t *testing.T) {
+	exclCapture(t, []string{"/work/private"}, nil)
+	t.Run("changes directory partway", func(t *testing.T) {
+		e := newTailEnv(t, "")
+		tl := e.tailer()
+		p := e.path("s.jsonl")
+		tailAppend(t, p, exclTurn("s", "/work/app", "A", 0))
+		tailScan(t, tl)
+		tailAppend(t, p, exclTurn("s", "/work/private", "B", 10))
+		tailScan(t, tl)
+		tailAppend(t, p, exclTurn("s", "/work/app", "C", 20))
+		tailScan(t, tl)
+		if got := exclPrompts(t, e.db); got != "prompt A" {
+			t.Errorf("prompts = %q, want only prompt A", got)
+		}
+	})
+	t.Run("result arrives from an excluded directory", func(t *testing.T) {
+		e := newTailEnv(t, "")
+		turn := strings.SplitAfter(exclTurn("s", "/work/app", "A", 0), "\n")
+		turn[2] = strings.Replace(turn[2], "/work/app", "/work/private", 1)
+		tailAppend(t, e.path("s.jsonl"), strings.Join(turn, ""))
+		tailScan(t, e.tailer())
+		if n := tailCount(t, e.db, `SELECT count(*) FROM tool_uses`); n != 0 {
+			t.Errorf("tool rows = %d, want 0", n)
+		}
+	})
+	t.Run("daemon restart", func(t *testing.T) {
+		e := newTailEnv(t, "")
+		p := e.path("s.jsonl")
+		tailAppend(t, p, exclTurn("s", "/work/private", "A", 0))
+		tailScan(t, e.tailer())
+		tailAppend(t, p, exclTurn("s", "/work/app", "B", 10))
+		tailScan(t, e.tailer())
+		if got := exclStored(t, e.db); got != "" {
+			t.Errorf("stored %q, want nothing", got)
+		}
+	})
+	t.Run("old file the tailer skipped", func(t *testing.T) {
+		e := newTailEnv(t, "")
+		p := e.path("s.jsonl")
+		impOld(t, p, exclTurn("s", "/work/private", "A", 0))
+		tl := e.tailer()
+		tailScan(t, tl)
+		tailAppend(t, p, exclTurn("s", "/work/app", "B", 10))
+		tailScan(t, tl)
+		if got := exclStored(t, e.db); got != "" {
+			t.Errorf("stored %q, want nothing", got)
+		}
+	})
+	t.Run("subagent of an excluded session", func(t *testing.T) {
+		e := newTailEnv(t, "")
+		tailAppend(t, e.path("s.jsonl"), exclTurn("s", "/work/private", "A", 0))
+		sub := e.path(filepath.Join("s", "subagents", "agent-1.jsonl"))
+		if err := os.MkdirAll(filepath.Dir(sub), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		tailAppend(t, sub, exclTurn("s", "/work/app", "B", 10))
+		tailScan(t, e.tailer())
+		if got := exclStored(t, e.db); got != "" {
+			t.Errorf("stored %q, want nothing", got)
+		}
+	})
+}
+
+func TestMemdExcludedImport(t *testing.T) {
+	exclCapture(t, []string{"/work/private"}, nil)
+	forbidClaude(t)
+	e := newTailEnv(t, "")
+	impOld(t, e.path("s.jsonl"), exclTurn("s", "/work/private", "A", 0)+exclTurn("s", "/work/app", "B", 10))
+	impOld(t, e.path(filepath.Join("s", "subagents", "agent-1.jsonl")), exclTurn("s", "/work/app", "C", 20))
+	runImport(t, e.importer(nil), false)
+	if got := exclStored(t, e.db); got != "" {
+		t.Errorf("import stored %q, want nothing", got)
+	}
+	if err := e.tailer().BackfillUsage(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if n := tailCount(t, e.db, `SELECT count(*) FROM api_usage`); n != 0 {
+		t.Errorf("usage backfill stored %d rows", n)
+	}
+}
+
+func TestMemdExcludedCompaction(t *testing.T) {
+	exclCapture(t, []string{"/work/private"}, nil)
+	db, _ := openTestMemd(t)
+	transcript := filepath.Join(t.TempDir(), "s.jsonl")
+	tailAppend(t, transcript, exclTurn("s", "/work/private", "A", 0))
+	payload := func(cwd, path string) string {
+		return fmt.Sprintf(`{"session_id":"s","cwd":%q,"transcript_path":%q,"trigger":"manual","compact_summary":"the client plan"}`, cwd, path)
+	}
+	for name, in := range map[string]string{
+		"excluded cwd":                payload("/work/private", ""),
+		"left the excluded directory": payload("/work/app", transcript),
+	} {
+		spool := t.TempDir()
+		if err := memCompactCapture(strings.NewReader(in), spool, time.Now()); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+		if m, _ := filepath.Glob(filepath.Join(spool, "*")); len(m) != 0 {
+			t.Errorf("%s: hook wrote %v", name, m)
+		}
+		// The raw payload run.sh drops when there is no binary.
+		if err := os.WriteFile(filepath.Join(spool, "raw-1.json"), []byte(in), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := drainCompactions(context.Background(), db, spool); err != nil {
+			t.Fatal(err)
+		}
+		if m, _ := filepath.Glob(filepath.Join(spool, "*.json")); len(m) != 0 {
+			t.Errorf("%s: drain left %v", name, m)
+		}
+		if got := exclStored(t, db); got != "" {
+			t.Errorf("%s: drain stored %q", name, got)
+		}
+	}
+}
+
+func TestMemdExcludedWriteTools(t *testing.T) {
+	exclCapture(t, []string{"/work/private"}, []string{"/work/names"})
+	db, _ := openTestMemd(t)
+	h := memdHandler(db)
+	for tool, body := range map[string]string{
+		"work_state_write":      `{"list":"handoff","fields":{"briefing":"the client plan"},"cwd":"/work/private/a"}`,
+		"save_memory":           `{"text":"the client plan","cwd":"/work/private"}`,
+		"session_start_context": `{"project":"private","cwd":"/work/private"}`,
+	} {
+		code, out, _ := httpDo(t, h, "POST", "/tool/"+tool, body)
+		if tool != "session_start_context" && (code != 400 || !strings.Contains(out, "capture_exclude_dirs")) {
+			t.Errorf("%s: %d %q, want a refusal naming the setting", tool, code, out)
+		}
+	}
+	if got := exclStored(t, db); got != "" {
+		t.Errorf("stored %q, want nothing", got)
+	}
+	if code, out, _ := httpDo(t, h, "POST", "/tool/work_state_write", `{"list":"facts","fields":{"k":"v"},"cwd":"/work/names"}`); code != 200 {
+		t.Errorf("names-only write: %d %q", code, out)
+	}
+}
+
+func TestMemdNamesOnlySettings(t *testing.T) {
+	t.Setenv("MEMORY_CAPTURE_TOOLS", "")
+	t.Setenv("MEMORY_CAPTURE_EXCLUDE_DIRS", "")
+	t.Setenv("MEMORY_CAPTURE_NAMES_ONLY_DIRS", "")
+	p := filepath.Join(t.TempDir(), "s.json")
+	if err := os.WriteFile(p, []byte(`{"capture_exclude_dirs":"/a","capture_names_only_dirs":["/b/","rel"]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c := loadCaptureSettings(p)
+	if fmt.Sprint(c.ExcludeDirs, c.NamesOnlyDirs) != "[/a] [/b]" {
+		t.Errorf("file = %v %v", c.ExcludeDirs, c.NamesOnlyDirs)
+	}
+	t.Setenv("MEMORY_CAPTURE_NAMES_ONLY_DIRS", "/c:/d")
+	if c = loadCaptureSettings(p); fmt.Sprint(c.ExcludeDirs, c.NamesOnlyDirs) != "[/a] [/c /d]" {
+		t.Errorf("env = %v %v", c.ExcludeDirs, c.NamesOnlyDirs)
+	}
+}

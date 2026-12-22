@@ -42,7 +42,7 @@ func TestCaptureStoredAndObserved(t *testing.T) {
 	}
 
 	// The same transcript with the directory excluded: stored name only, nothing queued.
-	captureCfg.ExcludeDirs = []string{"/work/demo"}
+	captureCfg.NamesOnlyDirs = []string{"/work/demo"}
 	e2 := newTailEnv(t, "")
 	tailAppend(t, e2.path("sess-c.jsonl"), body)
 	tailScan(t, e2.tailer())

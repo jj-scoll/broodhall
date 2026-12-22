@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -300,6 +301,9 @@ func (t *memdTailer) backfillFile(path string) error {
 	defer fh.Close()
 	br := bufio.NewReaderSize(fh, 1<<20)
 	var st memdFileState
+	if memdLatchOff(path, math.MaxInt64, &st); st.Off {
+		return nil // the session ran in an excluded directory
+	}
 	var lines [][]byte
 	flush := func() error {
 		rows := parseUsageLines(path, lines, &st)

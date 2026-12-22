@@ -107,8 +107,11 @@ anything is stored, so the stored row and the text sent to Claude are the same.
   `az account get-access-token`, `op read`, `vault read`, `vault kv get` and
   `security find-generic-password -w`.
 - **Excluded directories.** A session that runs in a directory listed in
-  `capture_exclude_dirs` (or in a directory under it) keeps only the tool name of each
-  call, and whether it errored. Your prompts there are still kept, masked as usual.
+  `capture_exclude_dirs` (or in a directory under it) stores nothing from that point on. See
+  [Directory levels](#directory-levels).
+- **Names-only directories.** A tool call made in a directory listed in
+  `capture_names_only_dirs` keeps only the tool name, and whether it errored. Prompts,
+  replies and summaries are still kept, masked as usual.
 - **`capture_tools` off.** Every call in every session keeps only the tool name and
   whether it errored. Prompts are still kept.
 
@@ -123,6 +126,40 @@ The check reads the text of the command. It finds a file named in the command, a
 `.env*`. It cannot find a path built at run time from a variable the command does not set,
 or the file read by a program you wrote earlier. It errs towards dropping: a command that
 only mentions `.env` in a commit message loses its output too.
+
+## Directory levels
+
+| Level | How to set it | Stored | Sent to the model |
+| --- | --- | --- | --- |
+| full | do not list the directory | everything above, masked | as in [What is sent](#what-is-sent) |
+| names | `capture_names_only_dirs` | prompts, replies and summaries, masked; tool names and error flags | prompts, for the session summary |
+| off | `capture_exclude_dirs` | nothing | nothing |
+
+A directory in both lists is off. Each setting covers the directories under it, matches with
+symlinks followed, and ignores a trailing slash. `~/clients` does not cover `~/clients-old`.
+
+Off covers live capture, `memory import`, subagents, compaction summaries, token usage, and
+`save_memory` and `work_state_write` (handoffs included) called from such a directory, which
+are refused.
+
+A session that changes directory into an excluded one stores nothing from then on, also after
+it leaves again. What it stored before stays.
+
+What off does not do:
+
+- It goes by the directory the session runs in, not by the files it touches. A session
+  elsewhere that reads a file under `~/clients` is captured as usual.
+- It removes nothing that is already stored. Earlier rows can still show at session start and
+  in search, and a summary already pending for them is still written.
+- It is applied when a transcript is read. If you remove a directory from the list,
+  `memory import` can store its past sessions from the transcripts.
+- If the `memory` program is not installed yet or fails, the hook launcher still saves a
+  compaction summary to `compactions/` (see [What is sent](#what-is-sent)). The daemon
+  deletes it without storing it.
+- The database still records each transcript file's path and how far it has been read.
+
+Before this version, `capture_exclude_dirs` did what `capture_names_only_dirs` does now. To
+keep the old behaviour, move your directories to the new setting.
 
 ## What redaction does not do
 
@@ -141,7 +178,8 @@ It matches patterns. It is not a data-loss filter.
 ## How to send less
 
 - Skip a tool or a Bash pattern with the settings file ([Options](options.md)).
-- Keep only tool names for a directory with `capture_exclude_dirs`, or for everything with
+- Store nothing for a directory with `capture_exclude_dirs`.
+- Keep only tool names for a directory with `capture_names_only_dirs`, or for everything with
   `capture_tools` (see [Options](options.md)).
 - Stop the daemon, or uninstall the plugin ([Uninstall](../guide/uninstall.md)). With the
   daemon stopped, nothing is read and nothing is sent.
