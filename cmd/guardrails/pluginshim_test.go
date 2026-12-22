@@ -274,7 +274,7 @@ func TestPluginGuardHooksFailClosed(t *testing.T) {
 		for _, g := range groups {
 			for _, h := range g.Hooks {
 				want := ""
-				if event == "PreToolUse" || event == "ConfigChange" {
+				if event == "PreToolUse" || event == "PreSkillShellCommand" || event == "ConfigChange" {
 					want = "block"
 				}
 				if h.OnFailure != want {
