@@ -2,7 +2,8 @@
 #   guardrails_<os>_<arch>.tar.gz    (guardrails, CGO_ENABLED=0 cross-build; claude-tools_* in older releases)
 #   memory_<os>_<arch>.tar.xz        (memory, cgo + DuckDB, one native runner per platform)
 #   checksums.txt                    (sha256 of all eight; each run.sh picks its own asset's line)
-# and a signed SLSA build provenance attestation for all nine (actions/attest, publish job).
+# and a signed SLSA build provenance attestation for all nine (actions/attest, publish job),
+# attached to the release as provenance.intoto.jsonl.
 # All three plugins share the version, so the tag is v<that version> for every one of them.
 # autorelease also commits the eight hashes into plugins/{guardrails,memory}/checksums.txt, and a
 # launcher whose plugin directory has that file checks against it instead of the release's copy.
@@ -234,11 +235,18 @@ jobs:
       # attestations. If signing fails the job stops before the release exists.
       # Verify with: gh attestation verify <file> --repo jj-scoll/broodhall
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        id: attest
         with:
           subject-path: |
             dist/*.tar.gz
             dist/*.tar.xz
             dist/checksums.txt
+      # The same attestation as a release asset, one bundle per line, for checking without
+      # asking GitHub's attestation API (and where scanners such as OpenSSF Scorecard look).
+      - name: Provenance file
+        env:
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+        run: jq -ce . "$BUNDLE" > dist/provenance.intoto.jsonl
       # autorelease commits these hashes into plugins/*/checksums.txt before it pushes the tag.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
