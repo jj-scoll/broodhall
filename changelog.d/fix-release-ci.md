@@ -1,0 +1,1 @@
+- guardrails and memory: the programs are built with Go 1.27.5, which fixes four standard-library security advisories they could reach. (#NN)
