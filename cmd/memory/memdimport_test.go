@@ -35,7 +35,7 @@ func impOld(t *testing.T, path, body string) {
 	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	old := time.Now().Add(-30 * 24 * time.Hour)
+	old := tailStart.Add(-30 * 24 * time.Hour) // tailers here start at tailStart
 	if err := os.Chtimes(path, old, old); err != nil {
 		t.Fatal(err)
 	}
