@@ -16,6 +16,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"unicode"
 )
 
 // Masker masks secrets with one tag key.
@@ -45,6 +46,8 @@ var (
 	// not follow "[", so the slug of a tag is never taken for a key.
 	keyCandRE = regexp.MustCompile(`(?:^|[^\[A-Za-z0-9_.-])([A-Za-z0-9_.-]+)["']?[ \t]*[=:][ \t]*`)
 	onlyTagRE = regexp.MustCompile(`^\[[a-z0-9-]+:[0-9a-f]{6}\]$`)
+	// leadingTagRE is a value that was masked already.
+	leadingTagRE = regexp.MustCompile(`^\[[a-z0-9-]+:[0-9a-f]{6}\]`)
 	// urlCredRE is scheme://user:PASS@ and scheme://:PASS@ (group 2 is the password). The
 	// user and password stop at "/" and "@", so a port (host:8080/x) or a path (/a:b@c) is no
 	// credential, and a URL with no password never matches.
@@ -53,7 +56,7 @@ var (
 )
 
 func (x Masker) mask(s string, narrow bool) string {
-	lines := strings.Split(x.maskArgFlags(x.maskAuthHeaders(x.MaskShapes(s))), "\n")
+	lines := strings.Split(x.maskArgFlags(x.maskHeaders(x.MaskShapes(s))), "\n")
 	for i, l := range lines {
 		if narrow && goTestLineRE.MatchString(l) {
 			continue
@@ -179,6 +182,7 @@ func (x Masker) walkKeyValues(line string, narrow bool) string {
 		key, rest := line[m[2]:m[3]], line[m[1]:]
 		// A "--flag=value" string, as in a JSON args array, ends at its closing quote.
 		quotedFlag := key[0] == '-' && m[2] > 0 && line[m[2]-1] == '"' && line[m[3]:m[1]] == "="
+		bound := valueBound(line, m)
 		line = rest
 		if flag := key[0] == '-'; flag && quietFlagRE.MatchString(normKey(key)) ||
 			!isSecretKey(key) && !(flag && secretFlagRE.MatchString(strings.TrimLeft(normKey(key), "_"))) {
@@ -202,6 +206,17 @@ func (x Masker) walkKeyValues(line string, narrow bool) string {
 				continue
 			}
 		}
+		if bound != "" {
+			v := rest
+			if i := strings.IndexAny(rest, bound); i >= 0 {
+				v = rest[:i]
+			}
+			if v, keep := narrowToken(key, strings.TrimRight(v, `\`)); !keep && maskable(v) {
+				b.WriteString(x.Tag("secret", v))
+				line = rest[len(v):]
+			}
+			continue
+		}
 		if narrow {
 			if v, keep := narrowToken(key, rest); !keep && maskable(v) {
 				b.WriteString(x.Tag("secret", v))
@@ -216,6 +231,26 @@ func (x Masker) walkKeyValues(line string, narrow bool) string {
 		}
 	}
 	return b.String() + line
+}
+
+// valueBound is the characters that end the unquoted value of the key matched at m, when the
+// value has an end of its own: a JSON scalar, a query parameter or a --flag=value. It is ""
+// for other text, where the value runs on to the end of the line (or word, in narrow mode).
+func valueBound(line string, m []int) string {
+	before := byte(0)
+	if m[2] > 0 {
+		before = line[m[2]-1]
+	}
+	rest := line[m[1]:]
+	switch {
+	case rest == "" || rest[0] == '{' || rest[0] == '[' && !leadingTagRE.MatchString(rest):
+		return ""
+	case before == '"' && line[m[3]] == '"':
+		return ",}] \t\r"
+	case line[m[3]:m[1]] == "=" && (before == '?' || before == '&' || line[m[2]] == '-'):
+		return "& \t\r\"'"
+	}
+	return ""
 }
 
 // isSecretKey: password, api_token, clientSecret, secret-key, --password, AUTH, ...
@@ -257,6 +292,13 @@ var (
 	argPairRE = regexp.MustCompile(`("(--?[A-Za-z][A-Za-z0-9_.-]*)"\s*,\s*")((?:[^"\\\n]|\\.)*)"`)
 	// secretFlagRE is a normalized flag name whose value is a credential.
 	secretFlagRE = regexp.MustCompile(`(?:^|_)(?:TOKEN|SECRET|PASSWORD|PASSWD|PASS|CREDENTIALS?|APIKEY|(?:API|ACCESS|SECRET|PRIVATE|AUTH)_KEY)$`)
+	// spaceFlagRE is a flag and its value as two words: --token value.
+	spaceFlagRE = regexp.MustCompile(`(?:^|[\s"'])(--[A-Za-z][A-Za-z0-9_-]*)[ \t]+([^\s"'\\;|&<>()]+)`)
+	// patVarRE is an upper-case variable ending in PAT or BOT with a long token as its value.
+	patVarRE = regexp.MustCompile(`\b((?:[A-Z0-9]+_)*(?:PAT|BOT)["']?[ \t]*[=:][ \t]*["']?)([A-Za-z0-9_-]{16,})`)
+	// cookieRE is a Cookie or Set-Cookie header, cookiePairRE one name=value of it.
+	cookieRE     = regexp.MustCompile(`(?i)\bcookie["']?[ \t]*:[ \t]*["']?`)
+	cookiePairRE = regexp.MustCompile(`^[A-Za-z0-9_.-]+=([^;\s"'\\]*)(?:;[ \t]*)?`)
 	// quietFlagRE is a flag about a secret-sounding thing that holds no secret.
 	quietFlagRE = regexp.MustCompile(`_(?:VERSION|LIMIT)$`)
 )
@@ -270,7 +312,10 @@ func (x Masker) maskAuthHeaders(s string) string {
 	for _, m := range authHeaderRE.FindAllStringSubmatchIndex(s, -1) {
 		from, to := m[8], m[9]
 		cred, quote := s[from:to], s[m[4]:m[5]]
-		wholeString := quote != "" && strings.HasPrefix(s[to:], quote) &&
+		// "Authorization: Bearer X" as one string, as in an args array.
+		inString := quote == "" && m[6] >= 0 && m[2] > 0 && (s[m[2]-1] == '"' || s[m[2]-1] == '\'') &&
+			to < len(s) && s[to] == s[m[2]-1]
+		wholeString := inString || quote != "" && strings.HasPrefix(s[to:], quote) &&
 			(m[6] >= 0 || len(cred) >= 8 && strings.ContainsAny(cred, "0123456789"))
 		opaque := len(cred) >= 8 && strings.ContainsAny(cred, "0123456789") && !strings.HasPrefix(s[to:], "(")
 		if !maskable(cred) || placeholder(cred) || !wholeString && !opaque {
@@ -283,8 +328,57 @@ func (x Masker) maskAuthHeaders(s string) string {
 	return b.String() + s[at:]
 }
 
+// maskHeaders masks Authorization, X-Api-Key and Cookie credentials, and the values of
+// variables named for a token (PAT, BOT).
+func (x Masker) maskHeaders(s string) string {
+	s = x.maskCookies(x.maskAuthHeaders(s))
+	return x.maskGroup(patVarRE, s, func(string) bool { return true })
+}
+
+// maskGroup masks the second group of each match of re when it looks opaque and want accepts
+// the first.
+func (x Masker) maskGroup(re *regexp.Regexp, s string, want func(string) bool) string {
+	return re.ReplaceAllStringFunc(s, func(m string) string {
+		sub := re.FindStringSubmatch(m)
+		if !opaqueToken(sub[2]) || !want(sub[1]) {
+			return m
+		}
+		return strings.TrimSuffix(m, sub[2]) + x.Tag("secret", sub[2])
+	})
+}
+
+// opaqueToken: eight or more characters with both letters and digits.
+func opaqueToken(v string) bool {
+	return len(v) >= 8 && !placeholder(v) && strings.ContainsAny(v, "0123456789") &&
+		strings.IndexFunc(v, unicode.IsLetter) >= 0
+}
+
+// maskCookies masks the opaque values of the name=value pairs after "Cookie:".
+func (x Masker) maskCookies(s string) string {
+	var b strings.Builder
+	at := 0
+	for _, m := range cookieRE.FindAllStringIndex(s, -1) {
+		for i := max(m[1], at); ; {
+			p := cookiePairRE.FindStringSubmatchIndex(s[i:])
+			if p == nil {
+				break
+			}
+			if v := s[i+p[2] : i+p[3]]; opaqueToken(v) {
+				b.WriteString(s[at : i+p[2]])
+				b.WriteString(x.Tag("secret", v))
+				at = i + p[3]
+			}
+			i += p[1]
+		}
+	}
+	return b.String() + s[at:]
+}
+
 // maskArgFlags masks the value that follows a secret-named flag in an array of arguments.
 func (x Masker) maskArgFlags(s string) string {
+	s = x.maskGroup(spaceFlagRE, s, func(flag string) bool {
+		return secretFlagRE.MatchString(strings.TrimLeft(normKey(flag), "_"))
+	})
 	return argPairRE.ReplaceAllStringFunc(s, func(m string) string {
 		sub := argPairRE.FindStringSubmatch(m)
 		v := sub[3]

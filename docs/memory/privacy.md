@@ -75,7 +75,9 @@ the payload is built. It replaces secret-shaped strings, such as API keys and to
 password in a URL (`postgres://user:password@host`), and the value after a secret-looking
 key, such as `password=...` or `token: ...`, with a tag. It also masks the credential of an
 `Authorization` or `X-Api-Key` header, keeping the scheme word, and the value of a
-secret-named flag such as `--api-key` in a JSON `args` array. The same input always gets the same
+secret-named flag such as `--api-key` in a JSON `args` array. It masks `--token value` on a
+command line, `Cookie` values and `..._PAT` or `..._BOT` variables when the value has both
+letters and digits. The same input always gets the same
 tag, and masking twice changes nothing more.
 
 The masker is the one [guardrails](../guardrails/secret-files.md) uses, with the same rules,
@@ -175,6 +177,8 @@ keep the old behaviour, move your directories to the new setting.
 
 It matches patterns. It is not a data-loss filter.
 
+- A token that is part of a URL path (`https://host/hooks/<token>`) is not found, unless it
+  has a shape of its own: it looks like any other path.
 - It does not find personal data such as names, addresses or customer records. For those,
   see the PII guard in [guardrails](../guardrails/pii.md), which is a separate plugin.
 - An unquoted value after a secret key is masked up to the first space. A passphrase of
