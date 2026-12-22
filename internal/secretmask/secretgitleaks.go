@@ -24,7 +24,7 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
-package main
+package secretmask
 
 import (
 	"strings"
@@ -37,8 +37,8 @@ import (
 // "gitleaks:allow" escape, and without generic-api-key (it matches key = value pairs by name
 // and entropy, which is the key-name masking's job, and is the main source of false
 // positives on command lines).
-func gitleaksSpans(s string) []secretSpan {
-	var out []secretSpan
+func gitleaksSpans(s string) []Span {
+	var out []Span
 	seen := map[string]bool{}
 	for _, f := range secretrules.Scan(s) {
 		if f.Secret == "" || seen[f.RuleID+"\x00"+f.Secret] {
@@ -50,7 +50,7 @@ func gitleaksSpans(s string) []secretSpan {
 			if i < 0 {
 				break
 			}
-			out = append(out, secretSpan{f.RuleID, at + i, at + i + len(f.Secret)})
+			out = append(out, Span{f.RuleID, at + i, at + i + len(f.Secret)})
 			at += i + len(f.Secret)
 		}
 	}
@@ -59,8 +59,8 @@ func gitleaksSpans(s string) []secretSpan {
 
 // withoutOverlap is the spans of extra that touch none of base, so where a hand-written
 // pattern and a gitleaks rule find the same value the pattern keeps its name and mask.
-func withoutOverlap(extra, base []secretSpan) []secretSpan {
-	var out []secretSpan
+func withoutOverlap(extra, base []Span) []Span {
+	var out []Span
 next:
 	for _, e := range extra {
 		for _, b := range base {

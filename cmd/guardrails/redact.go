@@ -12,9 +12,7 @@ package main
 import (
 	"bytes"
 	"crypto/rand"
-	"crypto/sha256"
 	_ "embed"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -26,6 +24,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/jj-scoll/broodhall/internal/secretmask"
 )
 
 //go:embed pii-columns.json
@@ -134,11 +134,9 @@ func newRedactor(key []byte, allow []string) *redactor {
 	return x
 }
 
-// tag is [category:6 hex of sha256(hex(key) US category US value)], US = \x1f. A keyed hash
-// DuckDB's sha256() can compute too, so copies made by a separate masking tool carry the same tags.
+// tag is secretmask's keyed hash tag, [category:6 hex].
 func (x *redactor) tag(category, value string) string {
-	sum := sha256.Sum256([]byte(hex.EncodeToString(x.key) + "\x1f" + category + "\x1f" + value))
-	return "[" + category + ":" + hex.EncodeToString(sum[:3]) + "]"
+	return secretmask.New(x.key).Tag(category, value)
 }
 
 // maskValues masks email and phone shapes anywhere in s, except allowlisted addresses.
