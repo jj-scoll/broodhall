@@ -145,8 +145,8 @@ A directory in both lists is off. Each setting covers the directories under it, 
 symlinks followed, and ignores a trailing slash. `~/clients` does not cover `~/clients-old`.
 
 Off covers live capture, `memory import`, subagents, compaction summaries, token usage, and
-`save_memory` and `work_state_write` (handoffs included) called from such a directory, which
-are refused.
+`save_memory` and `work_state_write` (handoffs included) from a project in such a directory,
+which are refused.
 
 A session that changes directory into an excluded one stores nothing from then on, also after
 it leaves again. What it stored before stays.
@@ -155,6 +155,8 @@ What off does not do:
 
 - It goes by the directory the session runs in, not by the files it touches. A session
   elsewhere that reads a file under `~/clients` is captured as usual.
+- `save_memory` and `work_state_write` are checked by the project directory alone. A session
+  started elsewhere that later moves into an excluded directory can still call them.
 - It removes nothing that is already stored. Earlier rows can still show at session start and
   in search, and a summary already pending for them is still written.
 - It is applied when a transcript is read. If you remove a directory from the list,
