@@ -1,16 +1,34 @@
 # The guardrails binary is the CGO_ENABLED=0 build, so CI tests that build on Linux and macOS
 # (macOS covers run.sh with its own sh, tar and shasum). The memory binary needs cgo for DuckDB,
 # so it has its own job, and the guardrails job names its package instead of ./...
+# autorelease also calls this workflow on the release commit it has built, and publishes nothing
+# unless every job here passes. The weekly run is for what breaks with no push: a test that
+# depends on today's date, or a new advisory against the pinned Go (GitHub stops schedules in a
+# repository with no activity for 60 days).
 name: ci
 
 on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    - cron: "27 6 * * 1"
+  workflow_call:
+    inputs:
+      ref:
+        description: Commit to check. autorelease passes its unpushed release commit.
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
 
 # A new push to a PR cancels that PR's run still in progress; runs on main always finish.
+# In a called workflow github.workflow is the caller's name, so the "ci-" prefix keeps this group
+# apart from autorelease's own: a shared group would leave the release waiting on itself.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -24,6 +42,8 @@ jobs:
       CGO_ENABLED: "0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
@@ -71,6 +91,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
@@ -84,6 +106,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
       - run: npm install --global @anthropic-ai/claude-code@2.1.317
       - run: claude plugin test plugins/context-guard
       - run: claude plugin validate plugins/context-guard --strict
@@ -105,6 +129,8 @@ jobs:
       DUCKDB_VERSION: v2.0.0
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
