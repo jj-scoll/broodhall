@@ -1,2 +1,3 @@
 - memory: captured prompts, replies and tool calls are masked with the same rules as guardrails, including the gitleaks rules and passwords in URLs. Rows stored by earlier versions are not masked again. (#NN)
 - memory: `capture_exclude_dirs` now keeps its promise: nothing from a session that runs in a listed directory is stored or sent to the model (prompts, replies, tool calls, usage, summaries, handoffs, imports). Before, it dropped only tool input and output. If you list directories there, you no longer get prompts or summaries for them; move them to the new `capture_names_only_dirs` to keep the old behaviour. (#NN)
+- memory: `work_state_write` masks a value by its key (`{"password": "..."}` was stored as written) and masks secrets in key and list names. (#NN)

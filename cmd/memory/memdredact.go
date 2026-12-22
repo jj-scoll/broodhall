@@ -33,5 +33,9 @@ var memdRedactor = secretmask.New([]byte("memory-ingest-v1"))
 // (PASS: lines, input_tokens: N, rg hits in api.tf). secretmask's Mask keeps the full rule.
 func memdRedact(s string) string { return memdRedactor.MaskNarrow(s) }
 
+// memdRedactPair masks a value stored under key, and memdRedactName a key or list name.
+func memdRedactPair(key, value string) string { return memdRedactor.MaskPair(key, value) }
+func memdRedactName(s string) string          { return memdRedactor.MaskName(s) }
+
 // cmdNorm strips one leading "rtk " token from a shell command.
 func cmdNorm(cmd string) string { return strings.TrimPrefix(cmd, "rtk ") }

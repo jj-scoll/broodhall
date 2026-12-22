@@ -84,6 +84,12 @@ User prompts, Claude's replies, tool inputs, tool outputs and text saved by `sav
 `work_state_write` all pass through it. Calls described in [What is never kept](#what-is-never-kept) lose their
 content first, then what is left is masked.
 
+`work_state_write` takes keys and values apart, so it masks them together: under a
+secret-looking key the whole value is one tag, numbers included. Under `auth`, `api`, `key`
+or `token`, a value of three words or more is read as text and masked like any other. Key
+and list names are masked too when they hold a secret. A short ordinary value under such a
+key (`{"auth": "done"}`) is masked as well.
+
 ## What is never kept
 
 Some tool calls are kept without their content, whatever it looks like. This runs before

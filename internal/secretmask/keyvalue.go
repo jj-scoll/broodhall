@@ -63,8 +63,38 @@ func (x Masker) mask(s string, narrow bool) string {
 	return strings.Join(lines, "\n")
 }
 
+// MaskPair masks a value that was given apart from its key, as in a JSON field. Under a
+// secret-looking key the whole value becomes one tag when the key names a password or secret,
+// or the value is under three words; longer text under the other words (auth, api, key,
+// token) is prose and is masked like any text.
+func (x Masker) MaskPair(key, value string) string {
+	masked := x.MaskNarrow(value)
+	if !isSecretKey(key) || !maskable(masked) {
+		return masked
+	}
+	if _, keep := narrowToken(key, value); keep && numericRE.MatchString(value) {
+		return value
+	}
+	if strongKeyRE.MatchString(normKey(key)) || len(strings.Fields(value)) < 3 {
+		return x.Tag("secret", value)
+	}
+	return masked
+}
+
+// MaskName masks a name, such as a JSON key: secret shapes and URL passwords, and key=value
+// pairs only in a name without spaces, so that "auth: follow-ups" stays as written.
+func (x Masker) MaskName(s string) string {
+	s = x.MaskShapes(s)
+	if !strings.ContainsAny(s, " \t\r\n") {
+		s = x.MaskNarrow(s)
+	}
+	return s
+}
+
 var (
-	numericRE = regexp.MustCompile(`^[0-9][0-9_.,]*$`)
+	// strongKeyRE is a secret word whose value is never prose.
+	strongKeyRE = regexp.MustCompile(`(?:^|_)(?:SECRETS?|PASSWORDS?|PASSWD|CREDENTIALS?)(?:_|$)`)
+	numericRE   = regexp.MustCompile(`^[0-9][0-9_.,]*$`)
 	// secretWordRE is one "_"-separated segment of a normalized key that is a secret word
 	// other than the plural count words TOKENS and KEYS.
 	secretWordRE = regexp.MustCompile(`^(?:TOKEN|KEY|SECRETS?|PASSWORDS?|PASSWD|PASS|CREDENTIALS?|AUTH|API)$`)
