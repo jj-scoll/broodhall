@@ -71,9 +71,14 @@ a pattern that skips matching Bash commands, in [Options](options.md).
 ## What is masked
 
 Redaction runs when a transcript line is read, before anything is stored, and again before
-the payload is built. It replaces secret-shaped strings, such as API keys and tokens, and the
-value after a secret-looking key, such as `password=...` or `token: ...`, with a tag. The
-same input always gets the same tag, and masking twice changes nothing more.
+the payload is built. It replaces secret-shaped strings, such as API keys and tokens, the
+password in a URL (`postgres://user:password@host`), and the value after a secret-looking
+key, such as `password=...` or `token: ...`, with a tag. The same input always gets the same
+tag, and masking twice changes nothing more.
+
+The masker is the one [guardrails](../guardrails/secret-files.md) uses, with the same rules,
+including those taken from gitleaks. Rows stored by an earlier version were masked with fewer
+rules and are not masked again: an upgrade does not rewrite what is already in the database.
 
 User prompts, Claude's replies, tool inputs, tool outputs and text saved by `save_memory` or
 `work_state_write` all pass through it. Calls described in [What is never kept](#what-is-never-kept) lose their

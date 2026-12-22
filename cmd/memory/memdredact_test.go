@@ -121,12 +121,12 @@ func TestMemdRedactNarrowKeyValues(t *testing.T) {
 	}
 }
 
-// maskSecrets masks to the end of the line; memory masks the first token only (the
+// Mask masks to the end of the line; memory masks the first token only (the
 // accepted, documented risk: the rest of a multi-word passphrase is exposed).
 func TestRedactSecretsKeepsMultiWordValue(t *testing.T) {
 	const in = "password: correct horse battery"
-	if got := memdRedactor.maskSecrets(in); strings.Contains(got, "correct") || strings.Contains(got, "horse") {
-		t.Errorf("maskSecrets no longer masks the whole value: %q", got)
+	if got := memdRedactor.Mask(in); strings.Contains(got, "correct") || strings.Contains(got, "horse") {
+		t.Errorf("Mask no longer masks the whole value: %q", got)
 	}
 	if got := memdRedact(in); strings.Contains(got, "correct") || !strings.Contains(got, "horse battery") {
 		t.Errorf("memory should mask only the first word (accepted risk): %q", got)
