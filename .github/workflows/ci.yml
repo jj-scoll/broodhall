@@ -64,6 +64,8 @@ jobs:
       - run: bash plugins/memory/test/run_test.sh
       - run: bash plugins/guardrails/test/run_test.sh
       - run: bash plugins/guardrails/test/install_test.sh
+      # The release workflow runs rehearse-install.sh on Linux and macOS; so does its test.
+      - run: bash .github/scripts/test/rehearse-install_test.sh
       - if: runner.os == 'Linux'
         run: shellcheck -s sh plugins/guardrails/scripts/run.sh plugins/memory/scripts/run.sh plugins/context-guard/scripts/run.sh
       - if: runner.os == 'Linux'

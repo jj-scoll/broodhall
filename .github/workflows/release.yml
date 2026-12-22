@@ -20,7 +20,10 @@
 #                      archives have new hashes, and the publish job stops on the difference.
 # Each stops unless the tag equals v<version> and all plugin.json versions are equal.
 #
-# Build jobs upload a plain .tar (it keeps the exec bit through the artifact); publish packs
+# Order: check, then the builds, package, rehearse on all four platforms, publish. Nothing is
+# created on the releases page until every platform has installed and run its archives.
+#
+# Build jobs upload a plain .tar (it keeps the exec bit through the artifact); package packs
 # the memory tars with .github/scripts/pack-memory.sh on Linux, so the macOS runners need no xz.
 # Each memory tarball holds the binary and ext/, the signed DuckDB extensions it loads (fts,
 # httpfs, quack), so nothing is downloaded at runtime. DUCKDB_VERSION must match the DuckDB that
@@ -142,8 +145,70 @@ jobs:
           path: dist/*.tar
           if-no-files-found: error
 
-  publish:
+  # The bytes the release will carry, made once: rehearse installs them and publish attaches them.
+  package:
     needs: [tools, memory]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.REF }}
+          sparse-checkout: |
+            .github/scripts
+            plugins/guardrails
+            plugins/memory
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          # Only the build jobs' artifacts: a re-run must not pick up an earlier attempt's dist.
+          pattern: "{guardrails,memory_*}"
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        run: |
+          .github/scripts/pack-memory.sh dist
+          cd dist && sha256sum -- *.tar.gz *.tar.xz > checksums.txt && cd ..
+          [ "$(wc -l < dist/checksums.txt)" -eq 8 ] || { echo "expected 8 assets"; cat dist/checksums.txt; exit 1; }
+          # A commit that already pins hashes (a rebuild of an automatic release) only accepts
+          # the same bytes; autorelease's commit pins none yet.
+          .github/scripts/pin-checksums.sh check dist/checksums.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist
+          if-no-files-found: error
+          overwrite: true
+
+  # Installs those archives through the launchers on each platform and uses them once, before
+  # any release exists (.github/scripts/rehearse-install.sh). A failure leaves nothing published.
+  rehearse:
+    needs: package
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: linux, arch: amd64, runner: ubuntu-22.04 }
+          - { os: linux, arch: arm64, runner: ubuntu-22.04-arm }
+          - { os: darwin, arch: amd64, runner: macos-15-intel }
+          - { os: darwin, arch: arm64, runner: macos-latest }
+    name: rehearse (${{ matrix.os }}_${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.REF }}
+          sparse-checkout: |
+            .github/scripts
+            plugins/guardrails
+            plugins/memory
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist
+      - run: bash .github/scripts/rehearse-install.sh dist
+
+  publish:
+    needs: [package, rehearse]
     runs-on: ubuntu-latest
     # id-token and attestations are for the provenance step only, and only this job has them:
     # the build jobs, which run the tests and fetch DuckDB extensions, keep contents: read.
@@ -162,16 +227,8 @@ jobs:
             plugins/memory
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
+          name: dist
           path: dist
-          merge-multiple: true
-      - name: Checksums
-        run: |
-          .github/scripts/pack-memory.sh dist
-          cd dist && sha256sum -- *.tar.gz *.tar.xz > checksums.txt && cd ..
-          [ "$(wc -l < dist/checksums.txt)" -eq 8 ] || { echo "expected 8 assets"; cat dist/checksums.txt; exit 1; }
-          # A commit that already pins hashes (a rebuild of an automatic release) only accepts
-          # the same bytes; autorelease's commit pins none yet.
-          .github/scripts/pin-checksums.sh check dist/checksums.txt
       # SLSA build provenance for the exact bytes the release gets: one Sigstore-signed
       # attestation naming all eight archives and checksums.txt, stored in this repo's
       # attestations. If signing fails the job stops before the release exists.
