@@ -10,6 +10,7 @@ on:
     paths:
       - "docs/**"
       - "mkdocs.yml"
+      - "overrides/**"
       - "THREAT_MODEL.md"
       - "cmd/**"
       - "tools/**"
