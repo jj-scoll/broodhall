@@ -21,6 +21,7 @@ type costRow struct {
 	Session, Agent, Project, Model, Reset string
 	At                                    time.Time
 	Sidechain                             bool // subagent or observer: not part of the main thread
+	Observer                              bool // memory's own note-writing session
 	In, Out, Create, Read                 int64
 	C5m, C1h                              *int64 // nil: the transcript has no 5m/1h split
 }
@@ -68,17 +69,21 @@ type modelPrice struct{ In, Out, W5m, W1h, Read float64 }
 // prices for the Claude API; 5-minute writes are 1.25x input, 1-hour writes 2x. Update the
 // table and the date together.
 const (
-	costPricesDate   = "2026-11-04"
+	costPricesDate   = "2026-12-22"
 	costPricesSource = "https://platform.claude.com/docs/en/about-claude/pricing"
 )
 
 // costPrices is matched by longest model-id prefix, so a dated id (…-20251001) finds its row.
-// A prefix must end at a non-digit, so claude-opus-4-10 does not take claude-opus-4-1's row.
+// A prefix must not be followed by a further version number (see versionFollows), so a model
+// newer than the table shows as unpriced instead of borrowing an older row.
 var costPrices = map[string]modelPrice{
+	"claude-fable-5-2":  {8, 40, 10, 16, 0.20},
+	"claude-mythos-5-2": {8, 40, 10, 16, 0.20},
 	"claude-fable-5-1":  {10, 50, 12.5, 20, 0.25},
 	"claude-mythos-5-1": {10, 50, 12.5, 20, 0.25},
 	"claude-fable-5":    {10, 50, 12.5, 20, 1},
 	"claude-mythos-5":   {10, 50, 12.5, 20, 1},
+	"claude-opus-5-6":   {4, 20, 5, 8, 0.20},
 	"claude-opus-5-5":   {4, 20, 5, 8, 0.20},
 	"claude-opus-5":     {5, 25, 6.25, 10, 0.50},
 	"claude-opus-4-5":   {5, 25, 6.25, 10, 0.50},
@@ -90,9 +95,13 @@ var costPrices = map[string]modelPrice{
 	"claude-opus-4-1":        {15, 75, 18.75, 30, 1.50},
 	"claude-opus-4-0":        {15, 75, 18.75, 30, 1.50},
 	"claude-opus-4-20250514": {15, 75, 18.75, 30, 1.50},
+	"claude-sonnet-5-6":      {2, 10, 2.5, 4, 0.10},
 	"claude-sonnet-5-5":      {2, 10, 2.5, 4, 0.10},
 	"claude-sonnet-5":        {2, 10, 2.5, 4, 0.20},
 	"claude-sonnet-4":        {3, 15, 3.75, 6, 0.30},
+	"claude-sonnet-4-0":      {3, 15, 3.75, 6, 0.30},
+	"claude-sonnet-4-5":      {3, 15, 3.75, 6, 0.30},
+	"claude-sonnet-4-6":      {3, 15, 3.75, 6, 0.30},
 	"claude-haiku-5-5":       {0.10, 0.50, 0.125, 0.20, 0.01},
 	"claude-haiku-4-5":       {1, 5, 1.25, 2, 0.10},
 }
@@ -100,13 +109,23 @@ var costPrices = map[string]modelPrice{
 // haikuLongPrice is Claude Haiku 5.5 for prompts over 100,000 tokens.
 var haikuLongPrice = modelPrice{0.50, 2.50, 0.625, 1, 0.05}
 
+// versionFollows reports whether rest, the part of a model id after a table key, carries the
+// version number on: a digit, or a hyphen and a number that is not an 8-digit date.
+func versionFollows(rest string) bool {
+	num, hyphen := strings.CutPrefix(rest, "-")
+	n := 0
+	for n < len(num) && num[n] >= '0' && num[n] <= '9' {
+		n++
+	}
+	return n > 0 && (!hyphen || n != 8)
+}
+
 // priceFor returns the list price for model; promptTokens (input + cache writes + cache
 // reads) selects Haiku 5.5's long-prompt tier.
 func priceFor(model string, promptTokens int64) (modelPrice, bool) {
 	best := ""
 	for k := range costPrices {
-		if strings.HasPrefix(model, k) && len(k) > len(best) &&
-			(len(model) == len(k) || model[len(k)] < '0' || model[len(k)] > '9') {
+		if strings.HasPrefix(model, k) && len(k) > len(best) && !versionFollows(model[len(k):]) {
 			best = k
 		}
 	}
@@ -213,7 +232,7 @@ func attributeCache(rows []costRow, minCache int64) []costTurn {
 // loadCostRows reads every response of every session that has one in the window, so a
 // response just inside the window still sees the one before it.
 func loadCostRows(db *sql.DB, since time.Time) ([]costRow, error) {
-	q := `SELECT session_id, agent_id, project, model, reset_kind, ts, (is_sidechain OR is_observer),
+	q := `SELECT session_id, agent_id, project, model, reset_kind, ts, (is_sidechain OR is_observer), is_observer,
   input_tokens, output_tokens, cache_creation_input_tokens, cache_read_input_tokens,
   cache_creation_5m_input_tokens, cache_creation_1h_input_tokens FROM api_usage`
 	var args []any
@@ -230,7 +249,7 @@ func loadCostRows(db *sql.DB, since time.Time) ([]costRow, error) {
 	for rs.Next() {
 		var r costRow
 		var c5, c1 sql.NullInt64
-		if err := rs.Scan(&r.Session, &r.Agent, &r.Project, &r.Model, &r.Reset, &r.At, &r.Sidechain,
+		if err := rs.Scan(&r.Session, &r.Agent, &r.Project, &r.Model, &r.Reset, &r.At, &r.Sidechain, &r.Observer,
 			&r.In, &r.Out, &r.Create, &r.Read, &c5, &c1); err != nil {
 			return nil, err
 		}
@@ -302,7 +321,8 @@ func buildCostReport(db *sql.DB, o costOpts) (string, error) {
 	var total costAgg
 	var inTok, outTok, wTok, rTok int64
 	days, sessions := map[string]*costAgg{}, map[string]*costAgg{}
-	exclTurns, exclUSD := 0, 0.0
+	exclTurns, exclUSD := 0, 0.0 // subagent turns left out
+	obsTurns, obsUSD := 0, 0.0   // observer turns, in scope or not
 	unpriced := map[string]bool{}
 	add := func(m map[string]*costAgg, k string, r costRow, usd, w float64, tok int64) {
 		a := m[k]
@@ -323,9 +343,15 @@ func buildCostReport(db *sql.DB, o costOpts) (string, error) {
 		if !ok {
 			unpriced[r.Model] = true
 		}
+		if r.Observer {
+			obsTurns++
+			obsUSD += usd
+		}
 		if !inScope(r) {
-			exclTurns++
-			exclUSD += usd
+			if !r.Observer {
+				exclTurns++
+				exclUSD += usd
+			}
 			continue
 		}
 		tok := r.In + r.Out + r.Create + r.Read
@@ -345,9 +371,10 @@ func buildCostReport(db *sql.DB, o costOpts) (string, error) {
 	}
 	fmt.Fprintf(&b, "cost at API list prices, %s (UTC); prices dated %s, %s\n", window, costPricesDate, costPricesSource)
 	if o.Sidechain {
-		b.WriteString("scope: main thread + subagents/observer\n")
+		fmt.Fprintf(&b, "scope: main thread + subagents/observer, including %d observer turns, $%.2f\n", obsTurns, obsUSD)
 	} else {
-		fmt.Fprintf(&b, "scope: main thread only; excluded %d subagent/observer turns, $%.2f (--include-sidechain to add)\n", exclTurns, exclUSD)
+		fmt.Fprintf(&b, "scope: main thread only; excluded %d subagent turns, $%.2f, and %d observer turns, $%.2f (--include-sidechain to add)\n",
+			exclTurns, exclUSD, obsTurns, obsUSD)
 	}
 	fmt.Fprintf(&b, "total: %d turns, %s tokens (in %s, out %s, cache write %s, cache read %s), $%.2f, of which cache writes $%.2f\n",
 		total.turns, humanTok(total.tokens), humanTok(inTok), humanTok(outTok), humanTok(wTok), humanTok(rTok), total.usd, total.writeUSD)

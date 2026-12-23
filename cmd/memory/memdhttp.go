@@ -47,7 +47,9 @@ var memdTools = map[string]func(db *sql.DB, args map[string]any) (string, error)
 //	POST /shutdown                     202, then the daemon drains and exits (see registerControl)
 //	GET  /context?project=P[&source=S] 200, exactly contextJSON's bytes (SessionStart hook output);
 //	                                   claims the project's unshown handoff (not for source=resume)
-//	GET  /by-file?path=F[&project=P]   200, <= 3 observations touching F, <= 1500 bytes; empty body if none
+//	GET  /by-file?path=F[&project=P][&session_id=S]
+//	                                   200, <= 3 observations touching F and not from session S,
+//	                                   the newest, then decisions and bug fixes, <= 1500 bytes; empty body if none
 //	GET  /cost[?days=N&include_sidechain=1&min_cache=N&top=N]
 //	                                   200, the plain-text usage cost report (`memory cost`)
 //	GET  /resume?id=REF | ?q=WORDS[&limit=N]
@@ -87,7 +89,7 @@ func memdHandler(db *sql.DB) http.Handler {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(200)
-		out := contextJSON(buildStartContextFor(db, project, r.URL.Query().Get("source"), r.URL.Query().Get("session_id"), time.Now()))
+		out := contextJSON(buildStartContextIn(db, project, r.URL.Query().Get("source"), r.URL.Query().Get("session_id"), r.URL.Query().Get("cwd"), time.Now()))
 		note := skippedNotice(memdDir())
 		if _, err := w.Write(withUserNotice(out, note)); err == nil && note != "" && http.NewResponseController(w).Flush() == nil {
 			skippedSaid(memdDir())
@@ -102,7 +104,7 @@ func memdHandler(db *sql.DB) http.Handler {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), memdByFileDeadline)
 		defer cancel()
-		body, err := byFileCtx(ctx, db, path, r.URL.Query().Get("project"))
+		body, err := byFileCtx(ctx, db, path, r.URL.Query().Get("project"), r.URL.Query().Get("session_id"))
 		if err != nil {
 			writeText(w, 500, err.Error())
 			return
@@ -158,10 +160,11 @@ func memdHandler(db *sql.DB) http.Handler {
 				writeText(w, 400, `session_start_context needs a "project" or "projects" argument`)
 				return
 			}
-			if cwd := qStr(args, "cwd"); cwd != "" {
+			cwd := qStr(args, "cwd")
+			if cwd != "" {
 				ensureProjectAlias(db, cwd)
 			}
-			out = buildContext(db, project, time.Now())
+			out = buildContextExcluding(db, project, time.Now(), nil, "", lazyHistory(db, project, cwd))
 		} else {
 			out, err = fn(db, args)
 		}
@@ -225,21 +228,30 @@ func startContextProject(args map[string]any) string {
 	return strings.TrimSpace(qStr(args, "project"))
 }
 
-// byFile lists the newest observations whose observation_files path equals path or ends in
-// "/"+path (the matching searchObs uses for path queries), cut to byFileMaxBytes on a rune boundary.
+// byFile lists observations whose observation_files path equals path or ends in "/"+path (the
+// matching searchObs uses for path queries): the newest, then decisions and bug fixes, then others,
+// cut to byFileMaxBytes on a rune boundary.
 func byFile(db *sql.DB, path, project string) (string, error) {
-	return byFileCtx(context.Background(), db, path, project)
+	return byFileCtx(context.Background(), db, path, project, "")
 }
 
-// byFileCtx is byFile under ctx; the query is cancelled with it.
-func byFileCtx(ctx context.Context, db *sql.DB, path, project string) (string, error) {
+// byFileCtx is byFile under ctx; the query is cancelled with it. A non-empty session leaves
+// out that session's own notes: it already knows what they say.
+func byFileCtx(ctx context.Context, db *sql.DB, path, project, session string) (string, error) {
 	p := strings.TrimPrefix(path, "./")
 	q := `SELECT ` + obsCols + ` FROM observations
 		WHERE id IN (SELECT observation_id FROM observation_files WHERE path = ? OR path LIKE ? ESCAPE '\')`
 	args := []any{p, "%/" + likeEscape(p)}
 	pc, pa := projAnd(db, "project", project)
-	q += pc + ` ORDER BY created_at DESC, id DESC LIMIT ?`
+	q += pc
 	args = append(args, pa...)
+	if session != "" {
+		q += ` AND session_id <> ?`
+		args = append(args, session)
+	}
+	// The newest note always gets a slot; decisions and bug fixes come before the rest.
+	q += ` ORDER BY row_number() OVER (ORDER BY created_at DESC, id DESC) = 1 DESC,
+		type IN ('decision', 'bugfix') DESC, created_at DESC, id DESC LIMIT ?`
 	args = append(args, byFileMaxObs)
 	rows, err := db.QueryContext(ctx, q, args...)
 	if err != nil {

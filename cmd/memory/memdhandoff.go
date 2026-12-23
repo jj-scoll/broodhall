@@ -28,6 +28,7 @@ const (
 type handoffEntry struct {
 	fields  map[string]any
 	created time.Time
+	since   string // what the checkout did after it was written (handoffSince)
 }
 
 // handoffClaimMu makes read-then-mark one step, so two SessionStarts cannot both show it.
@@ -84,7 +85,7 @@ func takeHandoff(db *sql.DB, project, source string, now time.Time) (*handoffEnt
 		if err := json.Unmarshal([]byte(raw), &f); err != nil {
 			continue // a row nothing can read is not a handoff
 		}
-		all = append(all, handoffEntry{f, at})
+		all = append(all, handoffEntry{fields: f, created: at})
 	}
 	if err := rows.Err(); err != nil {
 		rows.Close()
@@ -142,11 +143,14 @@ func (e *handoffEntry) render(now time.Time, max int) string {
 		details += "get_observations ids " + ids + "; "
 	}
 	details += "full text in " + file
+	cutNote := "Cut to fit. " + details
+	if e.since != "" {
+		details, cutNote = e.since+"\n"+details, e.since+"\n"+cutNote
+	}
 	text := strings.TrimSpace(e.fields["text"].(string))
 	if full := head + "\n" + text + "\n" + details; utf16Len(full) <= max {
 		return full
 	}
-	cutNote := "Cut to fit. " + details
 	room := max - utf16Len(head) - utf16Len(cutNote) - 2
 	body := ""
 	for _, ln := range strings.Split(text, "\n") {
@@ -203,6 +207,12 @@ func buildStartContext(db *sql.DB, project, source string, now time.Time) string
 // buildStartContextFor also takes the session id from the hook: on source "compact" that
 // session's own compaction summaries are left out (see buildContextExcluding).
 func buildStartContextFor(db *sql.DB, project, source, sessionID string, now time.Time) string {
+	return buildStartContextIn(db, project, source, sessionID, "", now)
+}
+
+// buildStartContextIn is buildStartContextFor for a session in the checkout dir, whose git log
+// says which pull requests named by the handoff and the open items have merged.
+func buildStartContextIn(db *sql.DB, project, source, sessionID, dir string, now time.Time) string {
 	e, err := takeHandoff(db, project, source, now)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "memory context: handoff: %v\n", err)
@@ -211,5 +221,10 @@ func buildStartContextFor(db *sql.DB, project, source, sessionID string, now tim
 	if source == "compact" {
 		exclude = sessionID
 	}
-	return buildContextExcluding(db, project, now, e, exclude)
+	history := lazyHistory(db, project, dir)
+	if e != nil {
+		text, _ := e.fields["text"].(string)
+		e.since = handoffSince(history, text, e.created)
+	}
+	return buildContextExcluding(db, project, now, e, exclude, history)
 }

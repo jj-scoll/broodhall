@@ -191,7 +191,7 @@ func TestStartContextClaimsHandoffFirst(t *testing.T) {
 		t.Fatalf("buildContext must not claim:\n%s", b)
 	}
 	block := buildStartContext(db, "p", "startup", hoNow)
-	if !strings.HasPrefix(block, "# Handoff left by an earlier session (written about 1 hour ago, shown once)\nGoal: ship it\nDetails:") {
+	if !strings.HasPrefix(block, "# Handoff left by an earlier session (written about 1 hour ago, shown once)\n"+ctxStoredNote+ctxHandoffNote+"\nGoal: ship it\nDetails:") {
 		t.Errorf("handoff must lead the block:\n%.300s", block)
 	}
 	if !strings.Contains(block, "# Work state") || !strings.Contains(block, "Some observation") {

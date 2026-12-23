@@ -123,6 +123,7 @@ func TestMemdServeEndToEnd(t *testing.T) {
 		return resp.StatusCode == 200
 	})
 	// Quack came up (the extensions are present in this environment).
+	waitFor(t, "quack.token", func() bool { _, err := os.Stat(filepath.Join(dir, "quack.token")); return err == nil })
 	if _, err := os.Stat(filepath.Join(dir, "quack.token")); err != nil {
 		t.Errorf("quack.token: %v", err)
 	}
@@ -285,7 +286,7 @@ func TestByFileDeadline(t *testing.T) {
 	db, _ := openTestMemd(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := byFileCtx(ctx, db, "a.go", ""); err == nil {
+	if _, err := byFileCtx(ctx, db, "a.go", "", ""); err == nil {
 		t.Fatal("byFileCtx ignored a cancelled context")
 	}
 }

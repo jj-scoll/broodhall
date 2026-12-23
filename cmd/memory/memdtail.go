@@ -410,7 +410,9 @@ VALUES (?, ?, ?, ?, ?, CAST(? AS TIMESTAMP)) ON CONFLICT (session_id, tool_use_i
 			return 0, fmt.Errorf("insert tool_use: %w", err)
 		}
 		n := rowsAffected(res)
-		if n > 0 && !t.importing && !e.Observer && !e.Sub && e.cap.queued() {
+		// A subagent's calls are not queued, only the report it hands back: one note saying
+		// what it found, where the note on the Agent call often holds just the brief.
+		if n > 0 && !t.importing && !e.Observer && (!e.Sub || e.ToolName == "SubagentHandback") && e.cap.queued() {
 			if _, err := tx.Exec(`INSERT INTO queue (session_id, tool_use_id, state) VALUES (?, ?, 'queued')`,
 				e.SessionID, e.ToolUseID); err != nil {
 				return 0, fmt.Errorf("enqueue: %w", err)

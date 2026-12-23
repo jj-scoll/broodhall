@@ -82,8 +82,11 @@ var memdProjectKey = projectKey
 
 // memdLookup asks the daemon for what memory knows about path. 150 ms for dial, request and
 // read; any error gives "". A var so tests never need a daemon.
-var memdLookup = func(path, project string) string {
+var memdLookup = func(path, project, session string) string {
 	q := "/by-file?path=" + url.QueryEscape(path) + "&project=" + url.QueryEscape(project)
+	if session != "" {
+		q += "&session_id=" + url.QueryEscape(session)
+	}
 	b, err := memGet(memdSockPath(), q, memLookupBudget)
 	if err != nil {
 		return ""
@@ -103,7 +106,7 @@ func memdProjectDir(cwd string) string {
 // memdLookupFile returns the memory text for file, or "". It never blocks the hook past
 // memLookupBudget (projectKey included: a cold one forks git), and skips subagent calls and
 // files that are missing, not regular or under memLookupMinSize.
-func memdLookupFile(cwd, file string, subagent bool) string {
+func memdLookupFile(cwd, file, session string, subagent bool) string {
 	if subagent || file == "" {
 		return ""
 	}
@@ -118,7 +121,7 @@ func memdLookupFile(cwd, file string, subagent bool) string {
 	res := make(chan string, 1)
 	// Read the vars here: a goroutine that outlives the budget must not touch them later.
 	lookup, pk, dir := memdLookup, memdProjectKey, memdProjectDir(cwd)
-	go func() { res <- lookup(abs, pk(dir)) }()
+	go func() { res <- lookup(abs, pk(dir), session) }()
 	t := time.NewTimer(memLookupBudget)
 	defer t.Stop()
 	select {
@@ -196,7 +199,7 @@ func memdShellFile(tool string, input map[string]any, cwd string) string {
 
 // memdToolLookup is the lookup for one allowed tool call: Edit/Write/NotebookEdit by
 // file_path (notebook_path), and, only with MEMORY_LOOKUP_SHELL=1, Bash/Grep/Glob.
-func memdToolLookup(tool string, input map[string]any, cwd string, subagent bool) string {
+func memdToolLookup(tool string, input map[string]any, cwd, session string, subagent bool) string {
 	if subagent {
 		return ""
 	}
@@ -215,7 +218,7 @@ func memdToolLookup(tool string, input map[string]any, cwd string, subagent bool
 		}
 		file = memdShellFile(tool, input, cwd)
 	}
-	return memdLookupFile(cwd, file, false)
+	return memdLookupFile(cwd, file, session, false)
 }
 
 // memContext is `memory context`: the SessionStart hook. Any error prints an empty

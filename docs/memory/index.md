@@ -35,17 +35,21 @@ on [Privacy and redaction](privacy.md).
    `$CLAUDE_CONFIG_DIR`) and reads new transcript lines as they are written. So one database
    holds all your accounts, whichever account started the daemon. No hook is needed on each
    tool call. Secrets are masked as the lines are read.
-3. **Observations.** Each tool call is queued, and a worker asks Claude to write one
-   structured note about it: a type, a title, the facts, and the files read or changed. A
+3. **Observations.** Each tool call of the main session is queued, and a worker asks Claude
+   to write one structured note about it: a type, a title, the facts, and the files read or
+   changed. A subagent's own calls are not queued, apart from the report it hands back with
+   `SubagentHandback`, which gets one note. Tools on the skip list get none. A
    second worker writes a short summary of the session after each burst of turns, a minute
    after the first turn of the burst ends. If `claude` is missing or signed out, the
    calls stay queued and nothing is lost.
 4. **SessionStart context.** When a session starts, the hook prints a block of context for
-   the project: recent activity, open work items and, once, any handoff. It is capped at
+   the project: recent activity (the newest notes, and the latest summary, and latest
+   compaction summary, of each of the newest sessions), open work items and, once, any handoff. It is capped at
    about 9.5 KB.
 5. **Lookup before an edit.** Before `Edit`, `Write` or `NotebookEdit`, a PreToolUse hook
-   looks the file up and, if memory knows something about it, adds a short note (at most
-   1,500 bytes) to the tool call. It stays silent for files under 1,500 bytes, for
+   looks the file up and, if memory knows something about it from earlier sessions, adds a
+   short note (at most 1,500 bytes) to the tool call: up to three notes, the newest one and
+   then decisions and bug fixes before others. The session's own notes are left out. It stays silent for files under 1,500 bytes, for
    subagents, and when the lookup takes longer than 150 ms. It never blocks the call.
 6. **Compaction summaries.** When Claude Code compacts a session (`/compact` or automatic),
    a PostCompact hook runs `memory compact-capture`. It masks secrets in the summary and
@@ -69,7 +73,7 @@ on [Privacy and redaction](privacy.md).
 
 | Tool | Use |
 | --- | --- |
-| `search` | Search the notes, and the raw session records when no note matches. |
+| `search` | Search the notes, and the raw session records when no note matches. Without `orderBy`, the first page also shows up to three matching session summaries, on top of `limit`; `type="sessions"` lists them all. |
 | `timeline` | Notes around a given note or session, in time order. |
 | `get_observations` | Full text of notes, by ID. |
 | `get_tool_uses` | The recorded tool calls themselves, by ID. |
@@ -87,8 +91,24 @@ refuse credential files.
 
 Two `work_state_write` lists are special. `facts` keeps lasting facts about the project, and
 `user-facts` keeps facts for every project. Both appear at the start of every session. Write
-one key per fact, and null to delete it. An item can also carry a `work_product` field, the
+one key per fact, and null to delete it. The start block lists facts by when they were last
+written, newest first, within a fixed size, and names the ones that no longer fit. Each fact is
+cut at 240 characters there. The reply to a write says when something will not show. An item can also carry a `work_product` field, the
 URL or path of something it produced, which the [UI](ui-and-quack.md) shows with the item.
+A path in a temporary directory such as `/tmp` is stored, and the reply warns that the file
+will not last.
+
+An open item that names a pull request is compared with the local copy of origin's default
+branch (`origin/HEAD`, or else `origin/main` or `origin/master`) in the checkout the session is
+in. When every pull request it names has a merge or squash commit there (a subject ending
+`(#N)`, or `Merge pull request #N`) that no later revert took back, the start block and
+`work_state_read` show `[PR merged, close?]` after it. Nothing is closed for you, and nothing
+is fetched: a merge your checkout has not fetched yet is not seen, and a checkout without that
+branch marks nothing. An item counts as naming a pull request with a pull URL or `owner/repo#N`
+of this repository, `PR #N` or a list such as `PRs 63 and 64`, a `pr` field, or `#N` in text
+that also mentions merging. It is not marked when the text is unclear: it mentions another
+repository, fork or upstream, a revert or a re-land, a part (`1 of 3`) or a range of numbers.
+The mark reads only the words above, so check it before you close the item.
 
 ## Raw search
 
@@ -157,14 +177,16 @@ directory from where the plugin is installed. With `CLAUDE_CONFIG_DIR` set, use 
 Rules apply in that order, except that idle ranks above a model switch, since the entry had
 expired either way. Transcript times are when a block was written, not when the request
 started, so gaps near 5 minutes or 1 hour can be off. Subagent and observer turns are left
-out unless you pass `--include-sidechain`. Other flags: `--days N` (default 7, 0 for all
+out unless you pass `--include-sidechain`. Either way the scope line gives the observer's turns
+and cost on their own: that is what memory's own note writing comes to at list price. Other flags: `--days N` (default 7, 0 for all
 time), `--min-cache N` (tokens that count as large, default 20000), `--top N` (default 10).
 
 `memory cost` asks the running daemon for the report, so start a session first. With no
 daemon it prints ``memory cost: ... (is `memory serve` running?)`` and exits 1.
 
 Prices are a dated table in `cmd/memory/memdcost.go`. Models not in it count as $0 and are
-named in the report.
+named in the report. A newer version of a listed model counts as not in it: `claude-opus-5-6`
+has its own row, and a later `claude-opus-5` number would be unpriced until a row is added.
 
 ## Resume a session
 
@@ -325,6 +347,10 @@ context, with the path of the full file. A handoff older than 7 days is not show
 change `handoff_max_age_hours` in [Options](options.md). A resumed session neither shows nor
 uses it up. After a compaction, a handoff not yet shown appears only if it was written in the
 last 30 minutes, or within `handoff_max_age_hours` when that is shorter.
+
+When the local git log has commits newer than the handoff, one line says how many, and which
+of the pull requests the handoff names have merged into origin's default branch since, so the
+next session can check before it acts.
 
 ## It fails open
 

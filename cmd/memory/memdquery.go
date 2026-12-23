@@ -671,6 +671,9 @@ func resolveCategories(args map[string]any) (obs, sess, prompts bool, types []st
 	return obs, sess, prompts, nil
 }
 
+// searchSessionRows is the most rows of a default search kept for session summaries.
+const searchSessionRows = 3
+
 // memSearch is the search tool: an index table grouped by day and file.
 func memSearch(db *sql.DB, args map[string]any) (string, error) {
 	query := qStr(args, "query")
@@ -700,11 +703,16 @@ func memSearch(db *sql.DB, args map[string]any) (string, error) {
 	f.types = types
 
 	order := qStr(args, "orderBy")
-	// Without orderBy the display is the first `limit` of obs ++ sums, so only those rows are
-	// loaded; the counts in the header still come from every hit.
-	hydrate := memdQueryCategoryCap
+	// Without orderBy the display is the best observations, then the best sessions, `limit`
+	// rows in all, so only those are loaded; the counts in the header still come from every
+	// hit. Observations would otherwise always fill the first page, so it gets a few rows for
+	// sessions on top of `limit`: taking them out of it would make paging skip observations.
+	hydrate, sumRows := memdQueryCategoryCap, 0
 	if order == "" {
 		hydrate = limit
+		if query != "" && doObs && doSess && offset == 0 {
+			sumRows = min(searchSessionRows, limit/4)
+		}
 	}
 	var obs []*qObs
 	var sums []*qSummary
@@ -717,7 +725,7 @@ func memSearch(db *sql.DB, args map[string]any) (string, error) {
 			}
 		}
 		if doSess {
-			if sums, nSums, err = searchSummariesCounted(db, query, f, memdQueryCategoryCap, offset, max(hydrate-len(obs), 0)); err != nil {
+			if sums, nSums, err = searchSummariesCounted(db, query, f, memdQueryCategoryCap, offset, max(hydrate-len(obs), sumRows)); err != nil {
 				return "", err
 			}
 		}
@@ -738,6 +746,10 @@ func memSearch(db *sql.DB, args map[string]any) (string, error) {
 		}
 		return memRawSearch(db, query, f, args, limit, offset, true) // nothing in the notes: try the raw records
 	}
+	rows := limit
+	if n := min(sumRows, len(sums)); n > 0 {
+		rows = max(limit, len(obs)+n)
+	}
 	items := make([]qItem, 0, total)
 	for _, o := range obs {
 		items = append(items, qItem{kind: 'o', created: o.created, obs: o})
@@ -754,8 +766,8 @@ func memSearch(db *sql.DB, args map[string]any) (string, error) {
 	case "date_asc":
 		sort.SliceStable(items, func(i, j int) bool { return items[i].created.Before(items[j].created) })
 	}
-	if len(items) > limit {
-		items = items[:limit]
+	if len(items) > rows {
+		items = items[:rows]
 	}
 
 	type dayGroup struct {
@@ -833,6 +845,9 @@ func memSearch(db *sql.DB, args map[string]any) (string, error) {
 			}
 			out = append(out, "")
 		}
+	}
+	if sumRows > 0 && nSums > min(len(sums), max(rows-len(obs), 0)) {
+		out = append(out, fmt.Sprintf("%d sessions match; type=\"sessions\" lists them all.", nSums), "")
 	}
 	return memdHC(strings.Join(out, "\n"), memdCapDefault), nil
 }

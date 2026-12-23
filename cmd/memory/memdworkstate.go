@@ -14,7 +14,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
+	"os"
+	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -53,10 +57,12 @@ func workStateAppendFrom(db *sql.DB, project, listName string, row map[string]an
 // wsList is the running fold of one list.
 type wsList struct {
 	state   map[string]any // list-level fields
+	keySeq  map[string]int // row index of the last write of each list-level key
 	stateAt time.Time      // last list-level row
 	items   map[string]*wsItem
 	order   []string // task names, first-appearance order
 	closed  bool     // closed by a list-level status "done"
+	merged  bool     // the list's own state names only merged pull requests (markMerged)
 	last    time.Time
 	seq     int // row index of the last row, to order lists with equal times
 }
@@ -66,10 +72,11 @@ type wsItem struct {
 	fields map[string]any
 	at     time.Time
 	closed bool
+	merged bool // names only merged pull requests (markMerged)
 }
 
 func newWsList() *wsList {
-	return &wsList{state: map[string]any{}, items: map[string]*wsItem{}}
+	return &wsList{state: map[string]any{}, keySeq: map[string]int{}, items: map[string]*wsItem{}}
 }
 
 // workStateFold replays the project's work_state rows in id order and returns the open state per
@@ -147,6 +154,11 @@ func workStateFoldRows(db *sql.DB, project string) (map[string]*wsList, error) {
 		}
 		l.last, l.seq = at, idx
 		task, hasTask := wsTask(fields)
+		if !hasTask || durable {
+			for k := range fields {
+				l.keySeq[k] = idx
+			}
+		}
 		switch {
 		case hasTask && !durable:
 			delete(fields, "task")
@@ -336,6 +348,12 @@ func memWorkStateWrite(db *sql.DB, args map[string]any) (string, error) {
 		scope = "all projects"
 	}
 	head := fmt.Sprintf("Entry added to list %q (%s).", list, scope)
+	if list == wsFactsList || list == wsUserFactsList {
+		head += wsFactNote(db, project, list, fields)
+	}
+	if p, _ := fields["work_product"].(string); inTempDir(p, cwd) {
+		head += " work_product is in a temporary directory, which a reboot or cleanup empties: keep a copy somewhere lasting and record that path."
+	}
 	var lines []string
 	if l := lists[list]; l != nil {
 		lines = wsRenderList(list, l, false, time.Now())
@@ -344,6 +362,59 @@ func memWorkStateWrite(db *sql.DB, args map[string]any) (string, error) {
 		return head + " No items are left open.", nil
 	}
 	return wsTruncate(head+" Still open:", lines, wsReplyBudget), nil
+}
+
+// wsFactNote says what of the facts just written, and of the list, the start block will not
+// show. "" when everything shows whole.
+func wsFactNote(db *sql.DB, project, list string, fields map[string]any) string {
+	wd := loadWorkData(db, project, time.Now(), nil)
+	if wd.err != nil {
+		return ""
+	}
+	f, head, budget := wd.projFacts, ctxProjFactsHead, ctxFactsBudget
+	if list == wsUserFactsList {
+		f, head, budget = wd.userFacts, ctxUserFactsHead, ctxUserBudget
+	}
+	_, shown := f.section(head, int(float64(budget)*wd.fitScale()), "work_state_read list="+list)
+	var out string
+	for _, k := range slices.Sorted(maps.Keys(fields)) {
+		if fields[k] == nil || k == "task" {
+			continue
+		}
+		name := ctxClip(k, ctxHiddenNameRunes)
+		switch i := slices.Index(f.keys, k); {
+		case i < 0:
+			out += fmt.Sprintf(" %s is hidden here by the project fact of the same name.", name)
+		case i >= shown:
+			out += fmt.Sprintf(" %s does not fit in the start block: shorten it or delete another fact.", name)
+		case utf16Len(ctxFlat(wsStr(fields[k]))) > ctxFactRunes:
+			out += fmt.Sprintf(" Only the first %d characters of %s show in the start block.", ctxFactRunes, name)
+		}
+	}
+	if left := len(f.keys) - shown; left > 0 {
+		out += fmt.Sprintf(" The start block has room for the %d newest of %d facts; not shown in the start block: %s.",
+			shown, len(f.keys), ctxNames(f.keys[shown:], ctxHiddenUnits))
+	}
+	return out
+}
+
+// inTempDir reports whether a work_product value names a file under a temporary directory. A
+// URL other than file:// does not.
+func inTempDir(p, cwd string) bool {
+	p = strings.TrimPrefix(strings.TrimSpace(p), "file://")
+	if p == "" || strings.Contains(p, "://") {
+		return false
+	}
+	if !filepath.IsAbs(p) {
+		p = filepath.Join(cwd, p)
+	}
+	p = filepath.Clean(p)
+	for _, d := range []string{os.TempDir(), "/tmp", "/var/tmp", "/private/tmp", "/private/var/folders", "/var/folders", "/dev/shm", "/run/user"} {
+		if d = filepath.Clean(d); d != "/" && strings.HasPrefix(p, d+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 // memWorkStateRead lists the project's open to-dos and state, or one list.
@@ -364,6 +435,7 @@ func memWorkStateReadAt(db *sql.DB, args map[string]any, now time.Time) (string,
 	if err != nil {
 		return "", err
 	}
+	markMerged(lazyHistory(db, project, cwd), lists)
 	var keep []string
 	for name := range lists {
 		switch {
@@ -480,7 +552,11 @@ func wsRenderList(name string, l *wsList, includeClosed bool, now time.Time) []s
 		if extra := wsKV(it.fields, "task", "status"); extra != "" {
 			line += " (" + extra + ")"
 		}
-		items = append(items, line+", updated "+wsAgo(now.Sub(it.at))+" ago")
+		line += ", updated " + wsAgo(now.Sub(it.at)) + " ago"
+		if it.merged {
+			line += prMergedMark
+		}
+		items = append(items, line)
 	}
 	// task and status are ordinary keys in the durable lists (R33): shown, and never hiding the line.
 	durable := name == wsFactsList || name == wsUserFactsList
@@ -497,6 +573,9 @@ func wsRenderList(name string, l *wsList, includeClosed bool, now time.Time) []s
 	head := "- " + name
 	if showState {
 		head += ": " + state + ", updated " + wsAgo(now.Sub(l.stateAt)) + " ago"
+		if l.merged {
+			head += prMergedMark
+		}
 	}
 	return append([]string{head}, items...)
 }
