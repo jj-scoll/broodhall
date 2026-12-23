@@ -68,8 +68,17 @@ type Span struct {
 
 // Spans is every secret-shaped value in s with its byte offsets, pattern by pattern
 // (spans from different patterns can overlap), then the gitleaks rules' values that no
-// pattern above covers (see secretgitleaks.go).
+// pattern above covers (see secretgitleaks.go), then the same for the text in JSON strings.
 func Spans(s string) []Span {
+	out := shapeSpans(s)
+	for _, t := range stringTexts(s) {
+		out = append(out, withoutOverlap(t.back(shapeSpans(t.text)), out)...)
+	}
+	return out
+}
+
+// shapeSpans is Spans without the text in JSON strings.
+func shapeSpans(s string) []Span {
 	var out []Span
 	for _, p := range secretPatterns {
 		for _, m := range p.re.FindAllStringSubmatchIndex(s, -1) {

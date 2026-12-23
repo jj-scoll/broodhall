@@ -76,7 +76,8 @@ password in a URL (`postgres://user:password@host`), and the value after a secre
 key, such as `password=...` or `token: ...`, with a tag. The same input always gets the same
 tag. A value that follows `--password=` or a query parameter is masked past `&` and quotes,
 unless a closing quote or JSON shows where it ends, so more than the secret can be masked. An
-unquoted value ends at the first space. JSON held as text (`\"password\": \"...\"`) is masked too.
+unquoted value ends at the first space. Text inside JSON, such as the content of a written file
+or JSON held as text (`\"password\": \"...\"`), is masked by the same rules as plain text.
 
 Some rules are narrower:
 
@@ -86,6 +87,9 @@ Some rules are narrower:
 - `--token value` on a command line and `Cookie` values need 8 or more characters with both
   letters and digits.
 - `..._PAT` and `..._BOT` variables need 16 or more characters with both letters and digits.
+- Text inside JSON is read up to eight levels of JSON inside JSON. Only JSON's own escapes are
+  undone, not those of a shell or a programming language. In JSON that was cut off, a value that
+  starts with `{` can stay readable.
 - A flag ending in `-version` or `-limit` is left alone only when its value is a plain number
   or version.
 

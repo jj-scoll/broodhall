@@ -209,6 +209,19 @@ func TestCaptureRedactsKeptText(t *testing.T) {
 	}
 }
 
+// A written file reaches capture as a JSON string, its lines behind \n.
+func TestCaptureRedactsLinesOfWrittenFile(t *testing.T) {
+	for _, body := range []string{
+		"password: plainplain1\n", "user: bob\npassword: plainplain1\n", "[db]\r\ntoken = \"plainplain1\"\r\n", "db:\n\tsecret = \"two plainplain1\"\n",
+		"GET / HTTP/1.1\nAuthorization: Bearer plainplain1\nHost: h\n", `{"a":"user: bob\npassword: plainplain1"}`,
+	} {
+		in, _, _ := captureToolCall(capCfg(), capProjectCwd, "Write", `{"file_path":"/work/app/x","content":`+jsonStr(body)+`}`, "ok", false)
+		if in == "" || strings.Contains(in, "plainplain1") || !json.Valid([]byte(in)) {
+			t.Errorf("Write of %q kept as %s", body, in)
+		}
+	}
+}
+
 func TestLoadCaptureSettings(t *testing.T) {
 	dir := t.TempDir()
 	write := func(body string) string {

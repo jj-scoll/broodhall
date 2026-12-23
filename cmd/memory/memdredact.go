@@ -17,8 +17,8 @@ import (
 // secret, so no key file is read or created on the ingest path.
 var memdRedactor = secretmask.New([]byte("memory-ingest-v1"))
 
-// memdRedact masks every secret shape and secret key=value in s. Masked output is
-// stable under a second pass.
+// memdRedact masks every secret shape and secret key=value in s. A second pass
+// over masked output reveals nothing and seldom changes it; when it does, it hides more.
 //
 // Accepted risk (2026-10-28; R21, R22): the key=value rule is narrowed here only.
 // Under a secret key the unquoted value is the first whitespace-delimited token (minus one

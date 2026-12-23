@@ -117,7 +117,7 @@ func TestNothingTheOldRulesHidIsReadable(t *testing.T) {
 			pick(names) + pick(values) + diffA + diffB + pick(values) + pick(closes) + pick(tails)
 		checkAgainstOld(t, m, in, &failures)
 	}
-	parts := append(append([]string{"Bearer ", "Token ", "|", "?", "\n", diffA, diffB}, heads...), append(names, values...)...)
+	parts := append(append([]string{"Bearer ", "Token ", "|", "?", "\n", `\n`, `\r\n`, `\\t`, `\u0026`, diffA, diffB}, heads...), append(names, values...)...)
 	for i := 0; i < 20000; i++ {
 		in := ""
 		for n := 3 + r.IntN(9); n > 0; n-- {

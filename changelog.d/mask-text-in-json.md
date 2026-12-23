@@ -1,0 +1,1 @@
+- guardrails, memory: text inside JSON, such as the content of a file that a tool call writes, is masked by the same rules as plain text. The checks on commands and outgoing data read it the same way. (#NN)

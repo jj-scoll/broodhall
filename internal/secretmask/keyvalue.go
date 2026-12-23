@@ -61,7 +61,25 @@ var (
 // flags) over the same shape-masked text and hides everything either one marks. Neither sees
 // the other's tags, so an added rule can only hide more.
 func (x Masker) mask(s string, narrow bool) string {
-	s = x.MaskShapes(s)
+	s = x.maskPlainShapes(s)
+	spans := x.valueSpans(s, narrow)
+	for _, t := range stringTexts(s) {
+		marks := append(shapeSpans(t.text), urlSpans(t.text)...)
+		for _, sp := range x.valueSpans(t.text, narrow) {
+			// A quote that nothing closes counts as part of its value. Keep it readable, so a
+			// string cut off after key: " is left alone.
+			v := strings.TrimLeft(t.text[sp.Start:sp.End], `"`)
+			if sp.Start = sp.End - len(v); maskable(v) {
+				marks = append(marks, sp)
+			}
+		}
+		spans = append(spans, t.back(marks)...)
+	}
+	return x.tagSpans(s, spans)
+}
+
+// valueSpans is what the key walk and the added rules mark in s.
+func (x Masker) valueSpans(s string, narrow bool) []Span {
 	spans := slices.Concat(escapedSpans(s), headerSpans(s), argFlagSpans(s))
 	at := 0
 	for _, l := range strings.Split(s, "\n") {
@@ -72,7 +90,7 @@ func (x Masker) mask(s string, narrow bool) string {
 		}
 		at += len(l) + 1
 	}
-	return x.tagSpans(s, spans)
+	return spans
 }
 
 func secretSpan(start, end int) Span { return Span{"secret", start, end} }
@@ -171,7 +189,27 @@ func narrowToken(key, rest string) (tok string, keep bool) {
 // MaskShapes replaces every Spans hit, merging overlapping spans, and URL passwords. It does
 // not look at key names.
 func (x Masker) MaskShapes(s string) string {
-	return x.maskURLPasswords(x.tagSpans(s, Spans(s)))
+	s = x.maskPlainShapes(s)
+	var spans []Span
+	for _, t := range stringTexts(s) {
+		spans = append(spans, t.back(append(shapeSpans(t.text), urlSpans(t.text)...))...)
+	}
+	return x.tagSpans(s, spans)
+}
+
+// maskPlainShapes is MaskShapes without the text in JSON strings.
+func (x Masker) maskPlainShapes(s string) string {
+	return x.maskURLPasswords(x.tagSpans(s, shapeSpans(s)))
+}
+
+// urlSpans is the passwords maskURLPasswords hides.
+func urlSpans(s string) (out []Span) {
+	for _, m := range urlCredRE.FindAllStringSubmatchIndex(s, -1) {
+		if maskable(s[m[4]:m[5]]) {
+			out = append(out, Span{"url-password", m[4], m[5]})
+		}
+	}
+	return out
 }
 
 // maskURLPasswords masks the password of scheme://user:pass@host, keeping scheme, user and

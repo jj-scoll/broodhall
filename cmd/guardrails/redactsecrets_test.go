@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"regexp"
 	"strings"
 	"testing"
@@ -56,6 +57,21 @@ func TestMaskSecretsPrivateKeyBlock(t *testing.T) {
 	// No END line (truncated output): mask to the end, failing closed.
 	if got := x.maskSecrets("-----BEGIN " + "PRIVATE KEY-----\n" + body); strings.Contains(got, "MIIEpA") {
 		t.Errorf("unterminated PEM leaked: %q", got)
+	}
+}
+
+// Command output that is JSON (an API reply, a session log) holds a file's lines behind \n.
+func TestMaskSecretsLinesInJSON(t *testing.T) {
+	x := testRedactor()
+	for _, line := range []string{"password: plainplain1", `token = "plainplain1"`, "Authorization: Bearer plainplain1\nHost: h"} {
+		in, _ := json.Marshal(map[string]string{"content": "[db]\n" + line + "\nuser: bob\n"})
+		for range 2 {
+			got := x.maskSecrets(string(in))
+			if strings.Contains(got, "plainplain1") || !json.Valid([]byte(got)) || !strings.Contains(got, "user: bob") {
+				t.Errorf("maskSecrets(%s) = %s", in, got)
+			}
+			in, _ = json.Marshal(map[string]string{"body": string(in)})
+		}
 	}
 }
 
