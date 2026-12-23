@@ -74,9 +74,9 @@ Redaction runs when a transcript line is read, before anything is stored, and ag
 the payload is built. It replaces secret-shaped strings, such as API keys and tokens, the
 password in a URL (`postgres://user:password@host`), and the value after a secret-looking
 key, such as `password=...` or `token: ...`, with a tag. The same input always gets the same
-tag. A value that follows `--password=` or a query parameter is masked past `&`, quotes and,
-for command output, spaces, unless a closing quote or JSON shows where it ends. So more than
-the secret can be masked. JSON held as text (`\"password\": \"...\"`) is masked too.
+tag. A value that follows `--password=` or a query parameter is masked past `&` and quotes,
+unless a closing quote or JSON shows where it ends, so more than the secret can be masked. An
+unquoted value ends at the first space. JSON held as text (`\"password\": \"...\"`) is masked too.
 
 Some rules are narrower:
 
@@ -172,7 +172,9 @@ What off does not do:
 - `save_memory` and `work_state_write` are checked by the project directory alone. A session
   started elsewhere that later moves into an excluded directory can still call them.
 - It removes nothing that is already stored. Earlier rows can still show at session start and
-  in search, and a summary already pending for them is still written.
+  in search. Tool calls and summaries still waiting to be processed are dropped. That also
+  covers work queued in an allowed directory when the same session later moves into an
+  excluded one. A subagent that ran in an excluded directory takes only its own work with it.
 - It is applied when a transcript is read. If you remove a directory from the list,
   `memory import` can store its past sessions from the transcripts.
 - If the `memory` program is not installed yet or fails, the hook launcher still saves a

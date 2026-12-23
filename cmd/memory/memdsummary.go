@@ -132,7 +132,7 @@ func summarize(ctx context.Context, db *sql.DB, sessionID string) error {
 	if err != nil {
 		return fmt.Errorf("read summary request: %w", err)
 	}
-	off, err := memdSessionOff(db, sessionID)
+	off, err := memdSessionOff(db, sessionID, "")
 	if err != nil {
 		return err
 	}

@@ -21,6 +21,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -229,8 +230,9 @@ func memdLatchOff(path string, from int64, st *memdFileState) {
 }
 
 // memdSessionOff reports whether work already stored for a session is now off: the directory
-// was listed after it was queued. It checks the session's directory and its transcripts.
-func memdSessionOff(db *sql.DB, sessionID string) (bool, error) {
+// was listed after it was queued. It checks the session's directory and its transcripts. A
+// subagent's transcript counts only against the tool calls it holds, named by toolUseID.
+func memdSessionOff(db *sql.DB, sessionID, toolUseID string) (bool, error) {
 	if len(captureCfg.ExcludeDirs) == 0 {
 		return false, nil
 	}
@@ -251,6 +253,16 @@ func memdSessionOff(db *sql.DB, sessionID string) (bool, error) {
 		}
 		if !off && path != "" {
 			off, _ = memdRanOff(captureCfg, path, 0, -1)
+			if off && strings.Contains(path, "/subagents/") {
+				off = false
+				if toolUseID != "" {
+					b, err := os.ReadFile(path)
+					if err != nil {
+						return false, fmt.Errorf("excluded session check: %w", err)
+					}
+					off = bytes.Contains(b, []byte(`"`+toolUseID+`"`))
+				}
+			}
 		}
 	}
 	return off, rows.Err()

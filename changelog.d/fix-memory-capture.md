@@ -4,3 +4,4 @@
 - guardrails, memory: the credential in an `Authorization` or `X-Api-Key` header and the value of a flag such as `--api-key` in a JSON `args` array are masked, as in an MCP server entry. `--api-version=2` and `--token-limit=4000` are no longer masked when the value is a plain number. (#NN)
 - guardrails, memory: also masked are `--token value`, `Cookie` values and `..._PAT` / `..._BOT` variables. Where a line is JSON, a secret in a URL query, a field or a `--flag=value` no longer takes the rest of the line with it. (#NN)
 - memory: listing a directory also drops the tool calls and summaries already queued for it. (#NN)
+- guardrails, memory: values of the one-word keys `APIKEY`, `ACCESSKEY` and `SECRETKEY` are masked, and a header value holding an escaped quote is masked whole. (#NN)

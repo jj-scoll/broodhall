@@ -148,7 +148,7 @@ func claimNext(db *sql.DB, now time.Time, lease time.Duration) (*queueItem, erro
 				continue
 			}
 		}
-		off, err := memdSessionOff(db, it.SessionID)
+		off, err := memdSessionOff(db, it.SessionID, it.ToolUseID)
 		if err != nil {
 			return nil, err
 		}

@@ -42,7 +42,7 @@ func (x Masker) Mask(s string) string { return x.mask(s, false) }
 func (x Masker) MaskNarrow(s string) string { return x.mask(s, true) }
 
 var (
-	secretKeyRE = regexp.MustCompile(`(?:^|_)(?:TOKENS?|KEYS?|SECRETS?|PASSWORDS?|PASSWD|PASS|CREDENTIALS?|AUTH|API)(?:_|$)`)
+	secretKeyRE = regexp.MustCompile(`(?:^|_)(?:TOKENS?|KEYS?|SECRETS?|PASSWORDS?|PASSWD|PASS|CREDENTIALS?|AUTH|API|APIKEY|ACCESSKEY|SECRETKEY)(?:_|$)`)
 	// keyCandRE is a key and its separator (password =, "apiKey":, DB_PASSWORD=). The key may
 	// not follow "[", so the slug of a tag is never taken for a key.
 	keyCandRE = regexp.MustCompile(`(?:^|[^\[A-Za-z0-9_.-])([A-Za-z0-9_.-]+)["']?[ \t]*[=:][ \t]*`)
@@ -108,7 +108,7 @@ var (
 	numericRE   = regexp.MustCompile(`^[0-9][0-9_.,]*$`)
 	// secretWordRE is one "_"-separated segment of a normalized key that is a secret word
 	// other than the plural count words TOKENS and KEYS.
-	secretWordRE = regexp.MustCompile(`^(?:TOKEN|KEY|SECRETS?|PASSWORDS?|PASSWD|PASS|CREDENTIALS?|AUTH|API)$`)
+	secretWordRE = regexp.MustCompile(`^(?:TOKEN|KEY|SECRETS?|PASSWORDS?|PASSWD|PASS|CREDENTIALS?|AUTH|API|APIKEY|ACCESSKEY|SECRETKEY)$`)
 	// goTestLineRE is a Go test result line (--- PASS: TestX (0.01s)); MaskNarrow skips key-value
 	// masking on it, shapes still apply.
 	goTestLineRE = regexp.MustCompile(`^\s*--- (?:PASS|FAIL|SKIP): (?:Test|Benchmark|Example|Fuzz)\S* \([0-9.]+s\)\s*$`)
@@ -326,9 +326,10 @@ func (x Masker) maskEscaped(s string) string {
 		// The value ends at the first quote escaped as deeply as the one that opened it; a
 		// quote inside the value is escaped more deeply. With none, it is the rest of the line.
 		depth, end := m[3]-m[2], from
+		// A quote with no backslash ends the string that holds the value, so the value ends too.
 		for i, n := from, 0; i < len(s) && s[i] != '\n'; i++ {
-			if s[i] == '"' && n == depth {
-				end = i - depth
+			if s[i] == '"' && (n == depth || n == 0) {
+				end = i - n
 				break
 			}
 			end = i + 1
@@ -414,14 +415,41 @@ func (x Masker) maskAuthHeaders(s string) string {
 	at := 0
 	for _, m := range authHeaderRE.FindAllStringSubmatchIndex(s, -1) {
 		from, to := m[8], m[9]
-		cred, quote := s[from:to], s[m[4]:m[5]]
+		quote := s[m[4]:m[5]]
+		// A backslash before a quote escapes it: the value goes on to the quote that closes
+		// it, or, inside an escaped string, ends before the backslash.
+		if n := to - from - len(strings.TrimRight(s[from:to], `\`)); n%2 == 1 && to < len(s) && s[to] == '"' {
+			open := m[4]
+			if quote == "" {
+				open = m[2] - 1
+			}
+			end, opens := -1, open >= 0 && s[open] == '"' && (open == 0 || s[open-1] != '\\')
+			if opens {
+				end = closingQuote(s[open:])
+			}
+			switch line := strings.IndexByte(s[from:], '\n'); {
+			case !opens || end >= 0 && open+end < from: // no string around the value
+				to--
+			case end >= 0:
+				to = open + end
+			case line >= 0:
+				to = from + line
+			default:
+				to = len(s)
+			}
+		}
+		if to <= from {
+			continue
+		}
+		cred := s[from:to]
 		// "Authorization: Bearer X" as one string, as in an args array.
 		inString := quote == "" && m[6] >= 0 && m[2] > 0 && (s[m[2]-1] == '"' || s[m[2]-1] == '\'') &&
 			to < len(s) && s[to] == s[m[2]-1]
 		wholeString := inString || quote != "" && strings.HasPrefix(s[to:], quote) &&
 			(m[6] >= 0 || len(cred) >= 8 && strings.ContainsAny(cred, "0123456789"))
 		opaque := len(cred) >= 8 && strings.ContainsAny(cred, "0123456789") && !strings.HasPrefix(s[to:], "(")
-		if !maskable(cred) || placeholder(cred) || !wholeString && !opaque {
+		// A word ending in ":" is the next header's name.
+		if strings.HasSuffix(cred, ":") || !maskable(cred) || placeholder(cred) || !wholeString && !opaque {
 			continue
 		}
 		b.WriteString(s[at:from])

@@ -261,8 +261,9 @@ func TestMemdNamesOnlySettings(t *testing.T) {
 
 // A directory listed after its work was queued, then a restart: nothing queued for it is sent.
 func TestMemdExcludedQueuedWorkIsDropped(t *testing.T) {
-	left := exclTurn("s", "/work/private", "A", 0) + exclTurn("s", "/work/app", "B", 10)
-	for name, turns := range map[string]string{"session cwd": exclTurn("s", "/work/private", "A", 0), "left the directory": left} {
+	// The transcript alone shows a later move; the session row alone outlives its transcript.
+	moved := exclTurn("s", "/work/app", "A", 0) + exclTurn("s", "/work/private", "B", 10)
+	for name, turns := range map[string]string{"session cwd, transcript gone": exclTurn("s", "/work/private", "A", 0), "moved in later": moved} {
 		t.Run(name, func(t *testing.T) {
 			exclCapture(t, nil, nil)
 			e := newTailEnv(t, "")
@@ -270,6 +271,11 @@ func TestMemdExcludedQueuedWorkIsDropped(t *testing.T) {
 			tailScan(t, e.tailer())
 			if tailCount(t, e.db, "SELECT count(*) FROM queue WHERE state = 'queued'") == 0 || tailCount(t, e.db, "SELECT count(*) FROM summary_requests") != 1 {
 				t.Fatalf("nothing queued: %s", exclStored(t, e.db))
+			}
+			if name != "moved in later" {
+				if err := os.Remove(e.path("s.jsonl")); err != nil {
+					t.Fatal(err)
+				}
 			}
 			exclCapture(t, []string{"/work/private"}, nil)
 			model := newScripted(t, func(int, string) fakeReply { return fakeReply{} })
@@ -360,5 +366,36 @@ func TestMemdExcludedCompactHookReadsSettings(t *testing.T) {
 	memCompactCaptureCmd(strings.NewReader(in), &stderr)
 	if m, _ := filepath.Glob(filepath.Join(dir, "compactions", "*")); len(m) != 0 {
 		t.Errorf("hook wrote %v (%s)", m, stderr.String())
+	}
+}
+
+// A subagent that ran in a listed directory takes only its own queued work with it.
+func TestMemdExcludedSubagentKeepsParent(t *testing.T) {
+	exclCapture(t, nil, nil)
+	e := newTailEnv(t, "")
+	tailAppend(t, e.path("s.jsonl"), exclTurn("s", "/work/app", "A", 0))
+	tailScan(t, e.tailer()) // the parent is tailed before its subagent starts
+	if err := os.MkdirAll(filepath.Dir(e.path("s/subagents/agent-1.jsonl")), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	tailAppend(t, e.path("s/subagents/agent-1.jsonl"), exclTurn("s", "/work/private", "S", 10))
+	tailScan(t, e.tailer())
+	if n := tailCount(t, e.db, "SELECT count(*) FROM transcript_offsets WHERE path LIKE '%/subagents/%' AND session_id = 's'"); n != 1 {
+		t.Fatalf("subagent transcript rows = %d", n)
+	}
+	// Subagent calls are not queued today; a queued one must still go.
+	if _, err := e.db.Exec(`INSERT INTO queue (session_id, tool_use_id, state) VALUES ('s', 'toolS', 'queued')`); err != nil {
+		t.Fatal(err)
+	}
+	exclCapture(t, []string{"/work/private"}, nil)
+	it, err := claimNext(e.db, memdNow(), time.Minute)
+	if err != nil || it == nil || it.ToolUseID != "toolA" {
+		t.Fatalf("parent's call: claimed %+v, %v", it, err)
+	}
+	if it, err = claimNext(e.db, memdNow(), time.Minute); err != nil || it != nil {
+		t.Errorf("subagent's call: claimed %+v, %v", it, err)
+	}
+	if off, err := memdSessionOff(e.db, "s", ""); err != nil || off {
+		t.Errorf("parent session off = %v, %v", off, err)
 	}
 }

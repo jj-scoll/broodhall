@@ -80,6 +80,19 @@ func TestNothingTheOldRulesHidIsReadable(t *testing.T) {
 		}
 		checkAgainstOld(t, m, in, &failures)
 	}
+	// Header values holding escaped quotes, tabs after the separator, and a header inside
+	// another key's value.
+	heads := []string{`"x-api-key":`, "X-Api-Key:", `"Authorization":`, "Authorization:", `"Password":`, "password=", "Cookie:"}
+	gaps := []string{"", " ", "\t", " \t"}
+	inners := []string{"", "Bearer ", "{", "{A Authorization: Bearer abcd1234efgh", "X-Api-Key: ", "[1 Authorization: Basic "}
+	mids := []string{"", `\"`, `\\\"`, `\`, `"`, `\" `, " ", `\",`}
+	for i := 0; i < 6000; i++ {
+		in := pick(heads) + pick(gaps) + pick(opens) + pick(inners) + diffA + pick(mids) + diffB + pick(mids) + pick(closes) + pick(tails)
+		if r.IntN(3) == 0 {
+			in = "{" + in
+		}
+		checkAgainstOld(t, m, in, &failures)
+	}
 	if failures > 0 {
 		t.Errorf("%d inputs show what the old rules hid", failures)
 	}
