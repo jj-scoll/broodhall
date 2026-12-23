@@ -36,6 +36,32 @@ func TestMemdUIAnswersOnlyItsOwnUser(t *testing.T) {
 	}
 }
 
+func TestMemdDaemonChecksWhoAsksTheUI(t *testing.T) {
+	serveRoots(t, t.TempDir(), map[string]string{t.TempDir(): "a"})
+	if os.Getuid() == 0 {
+		t.Skip("root is always allowed")
+	}
+	if _, err := os.ReadFile("/proc/net/tcp"); err != nil {
+		t.Skip("no /proc/net/tcp")
+	}
+	own := memdOwnUID
+	memdOwnUID = func() int { return own() + 1 } // this test is now "another user"
+	t.Cleanup(func() { memdOwnUID = own })
+	var status int
+	waitFor(t, "the UI", func() bool {
+		resp, err := http.Get("http://" + memdUIAddr + "/")
+		if err != nil {
+			return false
+		}
+		resp.Body.Close()
+		status = resp.StatusCode
+		return true
+	})
+	if status != http.StatusForbidden {
+		t.Errorf("the UI answered another user: status %d", status)
+	}
+}
+
 func TestMemdSocketOwner(t *testing.T) {
 	// Little-endian rows as Linux on amd64 and arm64 prints them.
 	table := `  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
