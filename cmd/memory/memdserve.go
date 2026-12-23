@@ -118,7 +118,7 @@ func memdServe(ctx context.Context, dir string, roots map[string]string) error {
 	skipTools, skipBashPatterns = loadSkipSettings(settings)
 	log.Printf("memory: skip lists from %s: %d tools, %d bash patterns", settings, len(skipTools), len(skipBashPatterns))
 	captureCfg = loadCaptureSettings(settings)
-	log.Printf("memory: capture: tools=%v, %d excluded directories", captureCfg.Tools, len(captureCfg.ExcludeDirs))
+	log.Printf("memory: capture: tools=%v, %d excluded directories, %d names-only", captureCfg.Tools, len(captureCfg.ExcludeDirs), len(captureCfg.NamesOnlyDirs))
 
 	db, err := openMemdDB(dir)
 	if err != nil {

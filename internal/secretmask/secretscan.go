@@ -8,7 +8,7 @@
 // offsets, for masking, and the private key pattern covers the block through its END line
 // (and any key type, ENCRYPTED and PGP included) instead of the BEGIN line alone.
 
-package main
+package secretmask
 
 import (
 	"fmt"
@@ -57,36 +57,47 @@ func prefixedToken(name, class string, min int, prefixes ...string) secretPatter
 	return secretPattern{name, regexp.MustCompile(fmt.Sprintf(`\b(?:%s)[%s]{%d,}\b`, strings.Join(prefixes, "|"), class, min)), 0}
 }
 
-type secretMatch struct{ Pattern, Redacted string }
+// Match is one finding of Scan: the pattern and a preview of the value.
+type Match struct{ Pattern, Redacted string }
 
-type secretSpan struct {
+// Span is one secret-shaped value in a text.
+type Span struct {
 	Pattern    string
 	Start, End int
 }
 
-// secretSpans is every secret-shaped value in s with its byte offsets, pattern by pattern
+// Spans is every secret-shaped value in s with its byte offsets, pattern by pattern
 // (spans from different patterns can overlap), then the gitleaks rules' values that no
-// pattern above covers (see secretgitleaks.go).
-func secretSpans(s string) []secretSpan {
-	var out []secretSpan
+// pattern above covers (see secretgitleaks.go), then the same for the text in JSON strings.
+func Spans(s string) []Span {
+	out := shapeSpans(s)
+	for _, t := range stringTexts(s) {
+		out = append(out, withoutOverlap(t.back(shapeSpans(t.text)), out)...)
+	}
+	return out
+}
+
+// shapeSpans is Spans without the text in JSON strings.
+func shapeSpans(s string) []Span {
+	var out []Span
 	for _, p := range secretPatterns {
 		for _, m := range p.re.FindAllStringSubmatchIndex(s, -1) {
 			start, end := m[2*p.group], m[2*p.group+1]
 			if p.name == "OpenAI API key" && strings.HasPrefix(s[start:end], "sk-ant-") {
 				continue
 			}
-			out = append(out, secretSpan{p.name, start, end})
+			out = append(out, Span{p.name, start, end})
 		}
 	}
 	return append(out, withoutOverlap(gitleaksSpans(s), out)...)
 }
 
-// scanSecrets is scanForSecrets: one match per distinct pattern and value, with a preview
+// Scan is scanForSecrets: one match per distinct pattern and value, with a preview
 // that keeps the first and last 4 characters.
-func scanSecrets(s string) []secretMatch {
-	var out []secretMatch
+func Scan(s string) []Match {
+	var out []Match
 	seen := map[string]bool{}
-	for _, sp := range secretSpans(s) {
+	for _, sp := range Spans(s) {
 		v := s[sp.Start:sp.End]
 		if seen[sp.Pattern+":"+v] {
 			continue
@@ -96,7 +107,7 @@ func scanSecrets(s string) []secretMatch {
 		if len(v) > 8 {
 			r = v[:4] + ".." + v[len(v)-4:]
 		}
-		out = append(out, secretMatch{sp.Pattern, r})
+		out = append(out, Match{sp.Pattern, r})
 	}
 	return out
 }

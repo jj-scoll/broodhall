@@ -207,6 +207,7 @@ func (t *memdTailer) scanFile(path, root, account string) (int, error) {
 	// once). Every attempt parses from a fresh copy of the state, so a failed transaction (or
 	// a conflict retried by withWrite) leaves the tailer able to re-read the same bytes with
 	// the pending map as it was.
+	memdLatchOff(path, f.offset, &f.st)
 	saved := f.st
 	saved.Pending = make(map[string]*memdEvent, len(f.st.Pending))
 	for k, v := range f.st.Pending {

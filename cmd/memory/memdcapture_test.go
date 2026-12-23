@@ -162,9 +162,9 @@ func TestCaptureCredentialCommands(t *testing.T) {
 	}
 }
 
-func TestCaptureExcludedDirs(t *testing.T) {
+func TestCaptureNamesOnlyDirs(t *testing.T) {
 	cfg := capCfg()
-	cfg.ExcludeDirs = []string{"/work/private", "/home/u/clients"}
+	cfg.NamesOnlyDirs = []string{"/work/private", "/home/u/clients"}
 	for _, tc := range []struct {
 		cwd  string
 		name bool
@@ -206,6 +206,19 @@ func TestCaptureRedactsKeptText(t *testing.T) {
 	in, out, _ := captureToolCall(capCfg(), capProjectCwd, "Bash", `{"command":"echo `+memdFakeGH+`"}`, "got "+memdFakeGH, false)
 	if strings.Contains(in, memdFakeGH) || strings.Contains(out, memdFakeGH) {
 		t.Errorf("secret kept: in=%q out=%q", in, out)
+	}
+}
+
+// A written file reaches capture as a JSON string, its lines behind \n.
+func TestCaptureRedactsLinesOfWrittenFile(t *testing.T) {
+	for _, body := range []string{
+		"password: plainplain1\n", "user: bob\npassword: plainplain1\n", "[db]\r\ntoken = \"plainplain1\"\r\n", "db:\n\tsecret = \"two plainplain1\"\n",
+		"GET / HTTP/1.1\nAuthorization: Bearer plainplain1\nHost: h\n", `{"a":"user: bob\npassword: plainplain1"}`,
+	} {
+		in, _, _ := captureToolCall(capCfg(), capProjectCwd, "Write", `{"file_path":"/work/app/x","content":`+jsonStr(body)+`}`, "ok", false)
+		if in == "" || strings.Contains(in, "plainplain1") || !json.Valid([]byte(in)) {
+			t.Errorf("Write of %q kept as %s", body, in)
+		}
 	}
 }
 
@@ -262,7 +275,7 @@ func TestLoadCaptureSettings(t *testing.T) {
 func TestCaptureInParser(t *testing.T) {
 	old := captureCfg
 	defer func() { captureCfg = old }()
-	captureCfg = captureSettings{Tools: true, Home: capHome, ExcludeDirs: []string{"/work/private"}}
+	captureCfg = captureSettings{Tools: true, Home: capHome, NamesOnlyDirs: []string{"/work/private"}}
 
 	line := func(s string) []byte { return []byte(s) }
 	use := func(id, cwd, name, input string) []byte {

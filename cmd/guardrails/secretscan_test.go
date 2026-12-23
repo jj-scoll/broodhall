@@ -39,6 +39,22 @@ var fakeAtlassian = "ATATT3" + strings.Repeat("xFake_Tok-", 17) + "en0=0A1B2C3D"
 // SSO credentials (not upstream): ASIA keys, and the JSON `aws configure export-credentials` prints.
 var fakeSessionToken = strings.Repeat("FwoGZXIvYXdzE", 10)
 
+// A break written as \n, in JSON or in a printf argument, starts a word as a real one does.
+func TestScanSecretsAfterEscapedBreak(t *testing.T) {
+	for _, before := range []string{`{"body":"see below\n`, `{"body":"a\r\n`, `{"body":"a\t`, `{"body":"{\"b\":\"a\\n`, `printf 'x\n`} {
+		for _, name := range []string{"aws", "github", "anthropic", "slack"} {
+			if got := scanSecrets(before + fakeSecrets[name] + `\nend"}`); len(got) != 1 {
+				t.Errorf("%s after %s: %+v, want one match", name, before, got)
+			}
+		}
+	}
+	for _, body := range []string{`{\"SecretAccessKey\": \"` + fakeSecrets["awsSecret"] + `\"}`, `aws_secret_access_key\u003d` + strings.ReplaceAll(fakeSecrets["awsSecret"], "/", `\/`)} {
+		if got := scanSecrets(`{"body":"` + body + `"}`); len(got) != 1 {
+			t.Errorf("%s: %+v, want one match", body, got)
+		}
+	}
+}
+
 func TestScanSecretsKnownPatterns(t *testing.T) {
 	f := fakeSecrets
 	for _, c := range []struct{ text, want string }{

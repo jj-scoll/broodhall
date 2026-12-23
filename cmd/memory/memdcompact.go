@@ -83,6 +83,9 @@ func memCompactCapture(in io.Reader, spool string, now time.Time) error {
 	if err := r.validate(); err != nil {
 		return err
 	}
+	if memdCompactOff(&r, os.Getenv("CLAUDE_PROJECT_DIR")) {
+		return nil
+	}
 	// CLAUDE_PROJECT_DIR is what the other hooks name the project from; the cwd is the fallback.
 	r.ProjectDir = os.Getenv("CLAUDE_PROJECT_DIR")
 	r.Summary = memdRedact(r.Summary)
@@ -106,9 +109,23 @@ func memCompactCapture(in io.Reader, spool string, now time.Time) error {
 	return nil
 }
 
+// memdCompactOff reports whether a compaction belongs to a session that ran in an excluded
+// directory, so its summary is not to be kept.
+func memdCompactOff(r *compactRecord, projectDir string) bool {
+	if captureCfg.off(r.Cwd) || captureCfg.off(projectDir) {
+		return true
+	}
+	if len(captureCfg.ExcludeDirs) == 0 || r.TranscriptPath == "" {
+		return false
+	}
+	off, _ := memdRanOff(captureCfg, r.TranscriptPath, 0, -1)
+	return off
+}
+
 // memCompactCaptureCmd is `memory compact-capture`: it fails open (always 0) and prints
 // nothing on stdout; a problem goes to stderr, where Claude Code shows it to the user only.
 func memCompactCaptureCmd(in io.Reader, stderr io.Writer) int {
+	captureCfg = loadCaptureSettings(memdSettingsPath())
 	if err := memCompactCapture(in, filepath.Join(memdDir(), "compactions"), time.Now()); err != nil {
 		fmt.Fprintln(stderr, "memory compact-capture:", err)
 	}
@@ -150,6 +167,10 @@ func drainCompactions(ctx context.Context, db *sql.DB, spool string) (int, error
 			when = t
 		} else if st, err := os.Stat(f); err == nil {
 			when = st.ModTime()
+		}
+		if memdCompactOff(&r, r.ProjectDir) {
+			os.Remove(f)
+			continue
 		}
 		isNew, err := storeCompaction(db, &r, when)
 		if err != nil {

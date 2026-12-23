@@ -86,6 +86,9 @@ func ensureProjectAlias(db *sql.DB, cwd string) { ensureAlias(db, cwd, withWrite
 // ensureAlias is ensureProjectAlias with the write serialiser chosen by the caller: the tailer
 // already holds memdWriteMu (not reentrant) and passes a plain call.
 func ensureAlias(db *sql.DB, cwd string, write func(func() error) error) {
+	if captureCfg.off(cwd) {
+		return
+	}
 	p := resolveProject(cwd)
 	if p.key == p.legacy || p.legacy == "" || p.legacy == memdUnknownProject {
 		return

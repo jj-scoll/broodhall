@@ -32,6 +32,10 @@ type memdFileState struct {
 	Pending       map[string]*memdEvent
 	Observer, Sub bool
 	Reset         string // "clear" or "compact" until the next main-thread response takes it
+	// Off latches once the session ran in a directory in capture_exclude_dirs: no later line
+	// makes an event. offChecked and parentRead are memdLatchOff's.
+	Off, offChecked bool
+	parentRead      int64
 	// Fork facts, latched from the first line that has them (see memdfork.go).
 	RootUUID, ForkedFrom string
 	OpenedAt             time.Time
@@ -66,6 +70,11 @@ func parseMemdLines(path, account string, lines [][]byte, st *memdFileState) (ev
 			continue
 		}
 		noteForkFacts(d, st)
+		if st.Off || captureCfg.off(d.GetStr("cwd")) {
+			st.Off = true
+			clear(pending)
+			continue
+		}
 		if strings.HasPrefix(d.GetStr("entrypoint"), "sdk") {
 			st.Observer = true
 		}
