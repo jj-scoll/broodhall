@@ -316,6 +316,53 @@ It does not reach:
 
 Nothing is ever forgotten or expired automatically.
 
+## Masking stored records again
+
+Masking gets better between releases, but what is already stored keeps the form it was stored
+in, and a record from an older release can still hold a readable secret. `remask` masks it
+again with today's masker:
+
+```sh
+m=$(ls -d ~/.claude/plugins/cache/broodhall/memory/*/ | sort -V | tail -1)
+sh "${m}scripts/run.sh" remask        # how many rows of each table would change
+sh "${m}scripts/run.sh" remask --yes  # do it
+```
+
+Without `--yes` it changes nothing. It masks prompts, replies, tool input and output, notes,
+summaries, to-do lists and the reasons logged with them. With `--yes` it stops the daemon,
+writes a new database that never held the old text, checks every table's row count and content
+against the old one, and renames it over the old one. If anything fails, the database is left
+as it was. The next Claude Code session you start runs the daemon again.
+
+**The old text is still on your disk afterwards.** The old database is kept whole in
+`backups/memory-before-remask-<UTC time>.duckdb` in the state directory, and the daily
+[backups](index.md#backups) (`backups/notes-*.jsonl.gz`) hold notes as they were. Once memory
+works as you expect, delete them; the run prints the command:
+
+```sh
+rm ~/.local/share/memory/backups/memory-before-remask-*.duckdb ~/.local/share/memory/backups/notes-*.jsonl.gz
+```
+
+The daemon writes a new notes backup, from the masked database, within a day. Until you delete
+the old database, [forget](#forgetting) says the text is not gone and names the file. To go
+back to it, stop the daemon and copy it over `memory.duckdb`. `restore` masks what it reads
+from a backup, so a backup made earlier does not bring the old text back.
+
+Masking finds known shapes of secrets, not every secret, so a second run may still change a
+few rows. Not masked again: where something was recorded (branch, directory, file path), the
+daemon log, waiting compaction captures, file copies under `deliverables/`, and Claude Code's own
+transcripts. A value in a JSON field that cannot be masked without breaking the JSON is left, and
+the run says how many; [forget](#forgetting) removes such a record.
+
+It asks for free space of twice the database's size, plus 64 MB; keeping the old database
+takes none while it runs. Measured on synthetic data on one 16-thread machine, so treat it as
+rough:
+
+| Database | Preview | `--yes` | Extra disk at its peak | Peak memory |
+|---|---|---|---|---|
+| 36 MB | 3 s | 8 s | 60 MB (1.7 times) | 0.3 GB |
+| 241 MB | 26 s | 65 s | 311 MB (1.3 times) | 1.4 GB |
+
 ## What is stored
 
 The database holds your prompts, Claude's replies, tool inputs and outputs (all masked, and

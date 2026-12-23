@@ -945,9 +945,9 @@ for kind in good crash hang; do
 done
 
 
-# --- forget, backup and restore are run by a person: the terminal's stdin, no watchdog --------
+# --- forget, remask, backup and restore are run by a person: the terminal's stdin, no watchdog --------
 # `forget` asks before it deletes, and killing it midway can leave the daemon stopped.
-for sub in forget backup restore; do
+for sub in forget remask backup restore; do
 	newcase "user-$sub"
 	c=$tmp/user-$sub
 	mkdir -p "$c/data/bin/$ver"

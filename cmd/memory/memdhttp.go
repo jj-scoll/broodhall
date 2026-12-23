@@ -74,6 +74,7 @@ func memdHandler(db *sql.DB) http.Handler {
 	})
 	registerControl(mux)
 	registerForget(mux, db, memdDir())
+	registerRemask(mux, db, memdDir())
 	registerBackup(mux, db, memdDir())
 	registerResume(mux, db)
 	registerImport(mux)
