@@ -1,2 +1,2 @@
-- guardrails: a tool call is now blocked, with a message saying what to do, when `pre-tool-use` cannot read the hook input. An unexpected type in a field the guard does not check no longer affects how the call is judged. (#NN)
-- guardrails: the `Read` guard and the config gate also block when they cannot read the hook input, and an unexpected type in an unrelated field no longer switches off the protected-secret-file block on `Read`. (#NN)
+- guardrails: a tool call is now blocked, with a message saying what to do, when `pre-tool-use` cannot read the hook input. An unexpected type in a field the guard does not check no longer affects how the call is judged. (#102)
+- guardrails: the `Read` guard and the config gate also block when they cannot read the hook input, and an unexpected type in an unrelated field no longer switches off the protected-secret-file block on `Read`. (#102)

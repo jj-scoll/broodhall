@@ -4,6 +4,6 @@ package main
 
 // pluginFileHashes is the sha256 of the plugin files this binary was released with.
 var pluginFileHashes = map[string]string{
-	"hooks/hooks.json": "3ab514ad046e314e796e52b9a26f0afe3c8dd129d75d99395f78f0a1fa464d30",
+	"hooks/hooks.json": "a3a6cb7afacc27d8c3ef0e0d014fe3141a9e9bf67faf2bbb6023bf141cce698d",
 	"scripts/run.sh":   "00c7bb535927db5c62e7cd9078380333b0847b3d9417f59bb8d495438b78ac4c",
 }

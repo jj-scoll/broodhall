@@ -1,1 +1,0 @@
-- guardrails: Monitor commands, skills' injected shell commands, and the Artifact, SendUserFile and RemoteTrigger tools now go through the guards. (#NN)

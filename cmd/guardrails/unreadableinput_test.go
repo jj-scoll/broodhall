@@ -112,7 +112,7 @@ func TestPreToolUseUnreadableInputBlocks(t *testing.T) {
 	}
 	// tool_input itself, for one tool of each kind.
 	notObjects := []struct{ name, json string }{{"missing", ""}, {"null", `null`}, {"number", `7`}, {"string", `"` + inputMarker + `"`}, {"array", `[]`}, {"boolean", `false`}}
-	for _, tool := range []string{"Bash", "Monitor", "Edit", "Write", "MultiEdit", "NotebookEdit", "WebFetch", "WebSearch", "mcp__x__send_message"} {
+	for _, tool := range []string{"Bash", "Monitor", "Edit", "Write", "MultiEdit", "NotebookEdit", "WebFetch", "WebSearch", "Artifact", "SendUserFile", "RemoteTrigger", "mcp__x__send_message"} {
 		for _, w := range notObjects {
 			cases[tool+" tool_input "+w.name] = hookJSON(map[string]string{"tool_name": `"` + tool + `"`, "tool_input": w.json})
 		}
@@ -211,6 +211,10 @@ func TestPreToolUseOddUnneededFields(t *testing.T) {
 		{"search", "WebSearch", map[string]string{"query": `"go generics"`}, []string{"allowed_domains", "url"}, "allow"},
 		{"mcp", "mcp__x__send_message", map[string]string{"body": `"` + fakeToken + `"`}, []string{"command", "file_path", "count"}, "ask"},
 		{"mcp no arguments", "mcp__x__list", map[string]string{}, []string{"command"}, "allow"},
+		{"artifact", "Artifact", map[string]string{"file_path": `"/work/page.html"`}, []string{"command", "url", "ws"}, "allow"},
+		{"send file", "SendUserFile", map[string]string{"caption": `"` + fakeToken + `"`}, []string{"command", "files"}, "ask"},
+		{"remote trigger", "RemoteTrigger", map[string]string{"body": `{"prompt":"` + fakeToken + `"}`}, []string{"command", "trigger_id"}, "ask"},
+		{"remote trigger list", "RemoteTrigger", map[string]string{"action": `"list"`}, []string{"command", "body"}, "allow"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
