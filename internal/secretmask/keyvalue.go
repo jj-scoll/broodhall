@@ -15,6 +15,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"unicode"
@@ -56,15 +57,46 @@ var (
 	camelRE   = regexp.MustCompile(`([a-z0-9])([A-Z])`)
 )
 
+// mask runs the key walk and the added rules (escaped JSON, headers, cookies, token variables,
+// flags) over the same shape-masked text and hides everything either one marks. Neither sees
+// the other's tags, so an added rule can only hide more.
 func (x Masker) mask(s string, narrow bool) string {
-	lines := strings.Split(x.maskArgFlags(x.maskHeaders(x.maskEscaped(x.MaskShapes(s)))), "\n")
-	for i, l := range lines {
-		if narrow && goTestLineRE.MatchString(l) {
-			continue
+	s = x.MaskShapes(s)
+	spans := slices.Concat(escapedSpans(s), headerSpans(s), argFlagSpans(s))
+	at := 0
+	for _, l := range strings.Split(s, "\n") {
+		if !narrow || !goTestLineRE.MatchString(l) {
+			for _, sp := range x.keySpans(l, narrow) {
+				spans = append(spans, secretSpan(at+sp.Start, at+sp.End))
+			}
 		}
-		lines[i] = x.walkKeyValues(l, narrow)
+		at += len(l) + 1
 	}
-	return strings.Join(lines, "\n")
+	return x.tagSpans(s, spans)
+}
+
+func secretSpan(start, end int) Span { return Span{"secret", start, end} }
+
+// tagSpans replaces each span of s with a tag, merging spans that overlap.
+func (x Masker) tagSpans(s string, spans []Span) string {
+	sort.Slice(spans, func(i, j int) bool {
+		if spans[i].Start != spans[j].Start {
+			return spans[i].Start < spans[j].Start
+		}
+		return spans[i].End > spans[j].End
+	})
+	var b strings.Builder
+	at := 0
+	for i := 0; i < len(spans); {
+		sp, end := spans[i], spans[i].End
+		for i++; i < len(spans) && spans[i].Start < end; i++ {
+			end = max(end, spans[i].End)
+		}
+		b.WriteString(s[at:sp.Start])
+		b.WriteString(x.Tag(strings.ToLower(strings.ReplaceAll(sp.Pattern, " ", "-")), s[sp.Start:end]))
+		at = end
+	}
+	return b.String() + s[at:]
 }
 
 // MaskPair masks a value that was given apart from its key, as in a JSON field. Under a
@@ -139,25 +171,7 @@ func narrowToken(key, rest string) (tok string, keep bool) {
 // MaskShapes replaces every Spans hit, merging overlapping spans, and URL passwords. It does
 // not look at key names.
 func (x Masker) MaskShapes(s string) string {
-	spans := Spans(s)
-	sort.Slice(spans, func(i, j int) bool {
-		if spans[i].Start != spans[j].Start {
-			return spans[i].Start < spans[j].Start
-		}
-		return spans[i].End > spans[j].End
-	})
-	var b strings.Builder
-	at := 0
-	for i := 0; i < len(spans); {
-		sp, end := spans[i], spans[i].End
-		for i++; i < len(spans) && spans[i].Start < end; i++ {
-			end = max(end, spans[i].End)
-		}
-		b.WriteString(s[at:sp.Start])
-		b.WriteString(x.Tag(strings.ToLower(strings.ReplaceAll(sp.Pattern, " ", "-")), s[sp.Start:end]))
-		at = end
-	}
-	return x.maskURLPasswords(b.String() + s[at:])
+	return x.maskURLPasswords(x.tagSpans(s, Spans(s)))
 }
 
 // maskURLPasswords masks the password of scheme://user:pass@host, keeping scheme, user and
@@ -183,14 +197,17 @@ func (x Masker) maskKeyValues(line string) string { return x.walkKeyValues(line,
 // A value ends before that cut only where its end is certain: at the quote that closes it, or
 // where the line parses as JSON. Masking too much is a nuisance; too little cannot be undone.
 func (x Masker) walkKeyValues(line string, narrow bool) string {
-	var b strings.Builder
+	return x.tagSpans(line, x.keySpans(line, narrow))
+}
+
+// keySpans is the values walkKeyValues hides in line.
+func (x Masker) keySpans(line string, narrow bool) (out []Span) {
 	doc := jsonDoc{line: line}
 	for {
 		m := keyCandRE.FindStringSubmatchIndex(line)
 		if m == nil {
 			break
 		}
-		b.WriteString(line[:m[1]])
 		key, rest := line[m[2]:m[3]], line[m[1]:]
 		line = rest
 		flag := key[0] == '-'
@@ -213,7 +230,8 @@ func (x Masker) walkKeyValues(line string, narrow bool) string {
 		if q := rest[:min(1, len(rest))]; q == `"` || q == "'" {
 			if end := closingQuote(rest); end > 0 {
 				if v := rest[1:end]; maskable(v) {
-					b.WriteString(q + x.Tag("secret", v))
+					from := len(doc.line) - len(rest) + 1
+					out = append(out, secretSpan(from, from+len(v)))
 					line = rest[end:]
 				}
 				continue
@@ -229,25 +247,30 @@ func (x Masker) walkKeyValues(line string, narrow bool) string {
 				v = tok
 			}
 			if maskable(v) {
-				b.WriteString(x.Tag("secret", v))
+				out = append(out, valueSpan(doc.line, rest, v))
 				line = rest[len(v):]
 			}
 			continue
 		}
 		if narrow {
 			if v, keep := narrowToken(key, rest); !keep && maskable(v) {
-				b.WriteString(x.Tag("secret", v))
+				out = append(out, valueSpan(doc.line, rest, v))
 				line = rest[len(v):]
 			}
 			continue
 		}
 		if v := strings.TrimRight(rest, " \t\r"); maskable(v) {
-			b.WriteString(x.Tag("secret", v))
-			line = rest[len(v):]
+			out = append(out, valueSpan(doc.line, rest, v))
 			break
 		}
 	}
-	return b.String() + line
+	return out
+}
+
+// valueSpan is the span of v, a prefix of rest, which is a suffix of line.
+func valueSpan(line, rest, v string) Span {
+	from := len(line) - len(rest)
+	return secretSpan(from, from+len(v))
 }
 
 // jsonDoc is one line read as JSON, parsed only when a secret key asks.
@@ -304,20 +327,16 @@ func (d *jsonDoc) end(at int) (n int, literal, ok bool) {
 	return tag + n, true, true
 }
 
-// maskEscaped masks values in JSON held as text, where every quote is escaped: \"key\": \"value\".
-func (x Masker) maskEscaped(s string) string {
+// escapedSpans is the values in JSON held as text, where every quote is escaped: \"key\": \"value\".
+func escapedSpans(s string) (out []Span) {
 	if !strings.Contains(s, `\"`) {
-		return s
+		return nil
 	}
-	var b strings.Builder
-	at := 0
 	for _, m := range escapedPairRE.FindAllStringSubmatchIndex(s, -1) {
 		from := m[1]
 		key, list := s[m[4]:m[5]], s[m[6]:m[7]] == ","
 		name := strings.TrimLeft(normKey(key), "_")
 		switch {
-		case from < at:
-			continue
 		case list && !(key[0] == '-' && secretFlagRE.MatchString(name)):
 			continue
 		case !list && !isSecretKey(key) && !headerNameRE.MatchString(key):
@@ -343,11 +362,9 @@ func (x Masker) maskEscaped(s string) string {
 		if !maskable(v) || strings.HasPrefix(v, "$") || strings.HasPrefix(v, "<") {
 			continue
 		}
-		b.WriteString(s[at:from])
-		b.WriteString(x.Tag("secret", v))
-		at = end
+		out = append(out, secretSpan(from, end))
 	}
-	return b.String() + s[at:]
+	return out
 }
 
 // isSecretKey: password, api_token, clientSecret, secret-key, --password, AUTH, ...
@@ -385,8 +402,8 @@ var (
 	// authHeaderRE is an Authorization or X-Api-Key header and its credential: 1 the name and
 	// separator, 2 the quote that opens the value, 3 the scheme word, 4 the credential.
 	authHeaderRE = regexp.MustCompile(`(?i)(\b(?:(?:proxy-)?authorization|x-api-?key)["']?[ \t]*[:=][ \t]*)(["']?)((?:bearer|basic|token|apikey|api-key|bot)[ \t]+)?([^\s"',;()]+)`)
-	// paramNameRE is a name= or name: inside a credential, with any "$" that opens a quoted value.
-	paramNameRE = regexp.MustCompile(`([A-Za-z0-9_.-]+)(?:=+|:)\$?`)
+	// namedTagRE is a name=tag, or a bare =tag, ending a header credential: 1 the name.
+	namedTagRE = regexp.MustCompile(`(?:^|([A-Za-z0-9_.-]+))[=:]+\[[a-z0-9-]+:[0-9a-f]{6}\]$`)
 	// argPairRE is a flag and its value as two strings of an array: "--api-key", "value".
 	argPairRE = regexp.MustCompile(`("(--?[A-Za-z][A-Za-z0-9_.-]*)"\s*,\s*")((?:[^"\\\n]|\\.)*)"`)
 	// secretFlagRE is a normalized flag name whose value is a credential.
@@ -409,12 +426,10 @@ var (
 	headerNameRE  = regexp.MustCompile(`(?i)^(?:(?:proxy-)?authorization|(?:set-)?cookie)$`)
 )
 
-// maskAuthHeaders masks the credential of an Authorization or X-Api-Key header, keeping the
-// scheme word. A value that is a whole quoted string is masked whatever it looks like; in
-// other text it must look opaque, so that "Authorization: required" stays.
-func (x Masker) maskAuthHeaders(s string) string {
-	var b strings.Builder
-	at := 0
+// authSpans is the credential of each Authorization or X-Api-Key header, without the scheme
+// word. A value that is a whole quoted string counts whatever it looks like; in other text it
+// must look opaque, so that "Authorization: required" stays.
+func authSpans(s string) (out []Span) {
 	for _, m := range authHeaderRE.FindAllStringSubmatchIndex(s, -1) {
 		from, to := m[8], m[9]
 		quote := s[m[4]:m[5]]
@@ -440,20 +455,14 @@ func (x Masker) maskAuthHeaders(s string) string {
 				to = len(s)
 			}
 		}
-		// The value before this one ran past its start: only what it left is still open.
-		if from < at {
-			if to > at {
-				b.WriteString(x.Tag("secret", s[at:to]))
-				at = to
-			}
-			continue
-		}
 		if to <= from {
 			continue
 		}
 		cred := s[from:to]
-		if i := walkKeyAt(cred, s[to:]); i >= 0 {
-			cred = strings.TrimRight(cred[:i], "&?|")
+		// Masking stored text again must not take the name in front of a tag.
+		// Only a secret name: anything else in front of a tag may itself be the credential.
+		if loc := namedTagRE.FindStringSubmatchIndex(cred); loc != nil && (loc[2] < 0 || isSecretKey(cred[loc[2]:loc[3]])) {
+			cred = strings.TrimRight(cred[:loc[0]], "&?|;,#")
 			to = from + len(cred)
 		}
 		// "Authorization: Bearer X" as one string, as in an args array.
@@ -466,61 +475,37 @@ func (x Masker) maskAuthHeaders(s string) string {
 		if strings.HasSuffix(cred, ":") || !maskable(cred) || placeholder(cred) || !wholeString && !opaque {
 			continue
 		}
-		b.WriteString(s[at:from])
-		b.WriteString(x.Tag("secret", cred))
-		at = to
+		out = append(out, secretSpan(from, to))
 	}
-	return b.String() + s[at:]
+	return out
 }
 
-// walkKeyAt returns where a secret name= or name: with a value starts in a header
-// credential, the value being in cred itself or quoted in after, or -1. The key walk masks
-// that value and needs the name to find it, so the header rule stops short of it. A name
-// with no value, as padded base64 can look, does not count.
-func walkKeyAt(cred, after string) int {
-	for _, m := range paramNameRE.FindAllStringSubmatchIndex(cred, -1) {
-		if !isSecretKey(cred[m[2]:m[3]]) {
-			continue
-		}
-		if strings.Trim(cred[m[1]:], `\`) != "" {
-			return m[2]
-		}
-		// A quote that only closes the string around the header has no value after it.
-		v := strings.TrimLeft(after, " \t\\")
-		if len(v) > 1 && (v[0] == '"' || v[0] == '\'') && !strings.ContainsRune(" \t\r\n,;)}]", rune(v[1])) {
-			return m[2]
-		}
-	}
-	return -1
-}
-
-// maskHeaders masks Authorization, X-Api-Key and Cookie credentials, and the values of
+// headerSpans is the Authorization, X-Api-Key and Cookie credentials, and the values of
 // variables named for a token (PAT, BOT).
-func (x Masker) maskHeaders(s string) string {
+func headerSpans(s string) (out []Span) {
 	// Each rule runs only on text that holds its word: this runs on every captured tool call.
 	lower := strings.ToLower(s)
 	if strings.Contains(lower, "authorization") || strings.Contains(lower, "api-key") || strings.Contains(lower, "apikey") {
-		s = x.maskAuthHeaders(s)
+		out = authSpans(s)
 	}
 	if strings.Contains(lower, "cookie") {
-		s = x.maskCookies(s)
+		out = append(out, cookieSpans(s)...)
 	}
 	if strings.Contains(s, "PAT") || strings.Contains(s, "BOT") {
-		s = x.maskGroup(patVarRE, s, func(string) bool { return true })
+		out = append(out, groupSpans(patVarRE, s, func(string) bool { return true })...)
 	}
-	return s
+	return out
 }
 
-// maskGroup masks the second group of each match of re when it looks opaque and want accepts
+// groupSpans is the second group of each match of re where it looks opaque and want accepts
 // the first.
-func (x Masker) maskGroup(re *regexp.Regexp, s string, want func(string) bool) string {
-	return re.ReplaceAllStringFunc(s, func(m string) string {
-		sub := re.FindStringSubmatch(m)
-		if !opaqueToken(sub[2]) || !want(sub[1]) {
-			return m
+func groupSpans(re *regexp.Regexp, s string, want func(string) bool) (out []Span) {
+	for _, m := range re.FindAllStringSubmatchIndex(s, -1) {
+		if opaqueToken(s[m[4]:m[5]]) && want(s[m[2]:m[3]]) {
+			out = append(out, secretSpan(m[4], m[5]))
 		}
-		return strings.TrimSuffix(m, sub[2]) + x.Tag("secret", sub[2])
-	})
+	}
+	return out
 }
 
 // opaqueToken: eight or more characters with both letters and digits.
@@ -529,43 +514,37 @@ func opaqueToken(v string) bool {
 		strings.IndexFunc(v, unicode.IsLetter) >= 0
 }
 
-// maskCookies masks the opaque values of the name=value pairs after "Cookie:".
-func (x Masker) maskCookies(s string) string {
-	var b strings.Builder
-	at := 0
+// cookieSpans is the opaque values of the name=value pairs after "Cookie:".
+func cookieSpans(s string) (out []Span) {
 	for _, m := range cookieRE.FindAllStringIndex(s, -1) {
-		for i := max(m[1], at); ; {
+		for i := m[1]; ; {
 			p := cookiePairRE.FindStringSubmatchIndex(s[i:])
 			if p == nil {
 				break
 			}
-			if v := s[i+p[2] : i+p[3]]; opaqueToken(v) {
-				b.WriteString(s[at : i+p[2]])
-				b.WriteString(x.Tag("secret", v))
-				at = i + p[3]
+			if opaqueToken(s[i+p[2] : i+p[3]]) {
+				out = append(out, secretSpan(i+p[2], i+p[3]))
 			}
 			i += p[1]
 		}
 	}
-	return b.String() + s[at:]
+	return out
 }
 
-// maskArgFlags masks the value that follows a secret-named flag in an array of arguments.
-func (x Masker) maskArgFlags(s string) string {
+// argFlagSpans is the value that follows a secret-named flag, as two words or two strings of
+// an array.
+func argFlagSpans(s string) (out []Span) {
 	if !strings.Contains(s, "-") {
-		return s
+		return nil
 	}
-	s = x.maskGroup(spaceFlagRE, s, func(flag string) bool {
-		return secretFlagRE.MatchString(strings.TrimLeft(normKey(flag), "_"))
-	})
-	return argPairRE.ReplaceAllStringFunc(s, func(m string) string {
-		sub := argPairRE.FindStringSubmatch(m)
-		v := sub[3]
-		if !secretFlagRE.MatchString(strings.TrimLeft(normKey(sub[2]), "_")) || !maskable(v) || placeholder(v) {
-			return m
+	secretFlag := func(flag string) bool { return secretFlagRE.MatchString(strings.TrimLeft(normKey(flag), "_")) }
+	out = groupSpans(spaceFlagRE, s, secretFlag)
+	for _, m := range argPairRE.FindAllStringSubmatchIndex(s, -1) {
+		if v := s[m[6]:m[7]]; secretFlag(s[m[4]:m[5]]) && maskable(v) && !placeholder(v) {
+			out = append(out, secretSpan(m[6], m[7]))
 		}
-		return sub[1] + x.Tag("secret", v) + `"`
-	})
+	}
+	return out
 }
 
 // placeholder reports a value that stands for a credential without being one: a variable, a

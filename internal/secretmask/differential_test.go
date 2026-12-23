@@ -3,6 +3,7 @@ package secretmask
 import (
 	"encoding/json"
 	"math/rand/v2"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -24,13 +25,28 @@ func leaked(old, got string) string {
 func checkAgainstOld(t *testing.T, m Masker, in string, failures *int) {
 	t.Helper()
 	for _, narrow := range []bool{false, true} {
-		got, old := m.mask(in, narrow), m.oldMask(in, narrow)
-		if p := leaked(old, got); p != "" {
-			if *failures++; *failures <= 25 {
-				t.Errorf("narrow=%v %q\n old %q\n new %q", narrow, in, old, got)
+		got := m.mask(in, narrow)
+		// The added rules may only add to what the older steps hide without them.
+		for name, old := range map[string]string{"old": m.oldMask(in, narrow), "alone": m.stepsAlone(in, narrow)} {
+			if p := leaked(old, got); p != "" {
+				if *failures++; *failures <= 25 {
+					t.Errorf("narrow=%v %q\n %s %q\n new %q", narrow, in, name, old, got)
+				}
 			}
 		}
 	}
+}
+
+// stepsAlone is the shape masking and the key walk with none of the added rules.
+func (x Masker) stepsAlone(s string, narrow bool) string {
+	lines := strings.Split(x.MaskShapes(s), "\n")
+	for i, l := range lines {
+		if narrow && goTestLineRE.MatchString(l) {
+			continue
+		}
+		lines[i] = x.walkKeyValues(l, narrow)
+	}
+	return strings.Join(lines, "\n")
 }
 
 func TestNothingTheOldRulesHidIsReadable(t *testing.T) {
@@ -108,6 +124,18 @@ func TestNothingTheOldRulesHidIsReadable(t *testing.T) {
 			in += pick(parts)
 		}
 		checkAgainstOld(t, m, in, &failures)
+	}
+	// A quoted header value, then another key behind an escaped or real line break.
+	for _, head := range heads {
+		for _, q := range []string{`"`, `\\"`, "'", ""} {
+			for _, gap := range []string{" ", "\n", "\\n", "\\n  ", "; ", "# ", "("} {
+				for _, key := range []string{"password: ", "api_key=", "token = ", `"secret": "`} {
+					in := head + " " + q + diffA + q + gap + key + diffB
+					checkAgainstOld(t, m, in, &failures)
+					checkAgainstOld(t, m, `{"new_string":`+strconv.Quote(in)+`}`, &failures)
+				}
+			}
+		}
 	}
 	if failures > 0 {
 		t.Errorf("%d inputs show what the old rules hid", failures)

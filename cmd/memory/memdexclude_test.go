@@ -493,3 +493,38 @@ func TestMemdExcludedSubagentTranscriptGone(t *testing.T) {
 		t.Errorf("sent %v, want %v", got, want)
 	}
 }
+
+// With one of a session's own transcripts gone, the session row's directory counts again and
+// a call that no remaining transcript holds is not sent.
+func TestMemdExcludedOwnTranscriptGone(t *testing.T) {
+	for _, tc := range []struct {
+		first string
+		want  []string
+	}{{"private", nil}, {"app", []string{"toolA"}}} {
+		t.Run(tc.first+" read first", func(t *testing.T) {
+			exclCapture(t, nil, nil)
+			e := newTailEnv(t, "")
+			put := func(dir string) {
+				p := e.path("../-work-" + dir + "/s.jsonl")
+				if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				tag := map[string]string{"app": "A", "private": "P"}[dir]
+				tailAppend(t, p, exclTurn("s", "/work/"+dir, tag, 0))
+				tailScan(t, e.tailer())
+			}
+			put(tc.first)
+			put(map[string]string{"app": "private", "private": "app"}[tc.first])
+			if n := tailCount(t, e.db, "SELECT count(*) FROM queue WHERE session_id = 's'"); n != 2 {
+				t.Fatalf("queued = %d", n)
+			}
+			if err := os.Remove(e.path("../-work-private/s.jsonl")); err != nil {
+				t.Fatal(err)
+			}
+			exclCapture(t, []string{"/work/private"}, nil)
+			if got := exclDrain(t, e); !slices.Equal(got, tc.want) {
+				t.Errorf("sent %v, want %v", got, tc.want)
+			}
+		})
+	}
+}

@@ -175,8 +175,8 @@ What off does not do:
   in search. Tool calls and summaries still waiting to be processed are dropped. That also
   covers work queued in an allowed directory when the same session later moves into an
   excluded one. A subagent that ran in an excluded directory takes only its own work with it. If a
-  subagent's transcript has been deleted, a waiting tool call that the session's own
-  transcript does not hold is dropped too.
+  transcript of the session or of its subagents has been deleted, a waiting tool call that the
+  session's remaining transcripts do not hold is dropped too.
 - It is applied when a transcript is read. If you remove a directory from the list,
   `memory import` can store its past sessions from the transcripts.
 - If the `memory` program is not installed yet or fails, the hook launcher still saves a

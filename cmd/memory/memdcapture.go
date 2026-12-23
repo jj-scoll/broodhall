@@ -232,9 +232,10 @@ func memdLatchOff(path string, from int64, st *memdFileState) {
 
 // memdSessionOff reports whether work already stored for a session is now off: the directory
 // was listed after it was queued. It reads the session's transcripts, and the session row's
-// directory only when none of its own can be read, since a subagent's transcript read first
-// names that directory. A subagent's transcript counts only against the tool calls it holds,
-// named by toolUseID. While one is missing, a call the session's own do not hold is off.
+// directory only when one of its own is missing or none is known, since a subagent's transcript
+// read first names that directory. A subagent's transcript counts only against the tool calls
+// it holds, named by toolUseID. While any transcript is missing, a call that the session's own
+// do not hold is off.
 func memdSessionOff(db *sql.DB, sessionID, toolUseID string) (bool, error) {
 	if len(captureCfg.ExcludeDirs) == 0 {
 		return false, nil
@@ -243,10 +244,11 @@ func memdSessionOff(db *sql.DB, sessionID, toolUseID string) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("excluded session check: %w", err)
 	}
-	read := false
+	read, missing := false, false
 	for _, path := range own {
 		f, err := os.Open(path)
 		if err != nil {
+			missing = true
 			continue
 		}
 		f.Close()
@@ -255,10 +257,10 @@ func memdSessionOff(db *sql.DB, sessionID, toolUseID string) (bool, error) {
 			return true, nil
 		}
 	}
-	if !read && captureCfg.off(cwd) {
+	if (!read || missing) && captureCfg.off(cwd) {
 		return true, nil
 	}
-	missing, traced := false, false
+	traced := false
 	for _, path := range subs {
 		b, err := os.ReadFile(path)
 		if err != nil {
