@@ -1,3 +1,10 @@
+// Parts of this file are adapted from claude-mem (https://github.com/thedotmack/claude-mem):
+// the MCP tool descriptions and input schemas.
+// From src/servers/mcp-server.ts.
+// SPDX-FileCopyrightText: Copyright 2026 Alex Newman
+// SPDX-License-Identifier: MIT AND Apache-2.0
+// Modified: rewritten in Go and changed for broodhall. See NOTICE.
+
 package main
 
 import (

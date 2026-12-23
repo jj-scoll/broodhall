@@ -62,18 +62,20 @@ EOF
 }
 
 # A fake release dir for tag v$ver with a good tarball (the binary plus the DuckDB
-# extensions it loads, in ext/) and matching checksums. NO_EXT=1 leaves ext/ out.
+# extensions it loads, in ext/, and the licence files) and matching checksums. NO_EXT=1 leaves ext/ out.
 exts="fts httpfs quack"
 mkrelease() {
 	rel=$1
 	mkdir -p "$rel/v$ver" "$rel/work"
 	mkstub "$rel/work/memory"
+	mkdir -p "$rel/work/LICENSES"
+	for f in LICENSE NOTICE LICENSES/Apache-2.0.txt; do echo text >"$rel/work/$f"; done
 	if [ -n "${NO_EXT-}" ]; then
-		tar -cJf "$rel/v$ver/$asset" -C "$rel/work" memory
+		tar -cJf "$rel/v$ver/$asset" -C "$rel/work" memory LICENSE NOTICE LICENSES
 	else
 		mkdir -p "$rel/work/ext"
 		for e in $exts; do echo "$e" >"$rel/work/ext/$e.duckdb_extension"; done
-		tar -cJf "$rel/v$ver/$asset" -C "$rel/work" memory ext
+		tar -cJf "$rel/v$ver/$asset" -C "$rel/work" memory ext LICENSE NOTICE LICENSES
 	fi
 	(cd "$rel/v$ver" && $sum "$asset" >checksums.txt)
 }

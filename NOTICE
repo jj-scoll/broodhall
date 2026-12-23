@@ -1,0 +1,69 @@
+broodhall
+Copyright (c) 2026 Jeff Scollick
+
+broodhall is under the MIT License (see LICENSE). It includes the third-party parts
+below, each under its own licence. The licence texts are in LICENSES/.
+
+
+claude-mem
+----------
+Source:    https://github.com/thedotmack/claude-mem (v15.3.0)
+Copyright: Copyright 2026 Alex Newman
+Licence:   Apache License 2.0 (LICENSES/Apache-2.0.txt)
+
+broodhall's memory plugin began as a rebuild of claude-mem. These files include text
+and code adapted from it. All of them were changed: the code was rewritten in Go, and
+much of the text was reworded.
+
+  cmd/memory/memmcp.go        tool descriptions and input schemas
+  cmd/memory/memdquery.go     type icons, output of the search, timeline and get tools,
+                              the tool input and output outline, the size cut
+  cmd/memory/memdcontext.go   base work-state rules, "Still open" list, context header,
+                              legend, rows and summary (the facts sections, the handoff
+                              block and the size limits are broodhall's own)
+  cmd/memory/memdworkstate.go work-state replay, list lines, ages and input checks (the
+                              facts and user-facts lists are broodhall's own)
+  cmd/memory/memsmart.go      symbol icons and smart_search output
+
+The expected output in cmd/memory/testdata/memory/golden_formats and in the tests of
+these files repeats some of that text.
+
+claude-mem's NOTICE file reads:
+
+  Claude-Mem
+  Copyright 2026 Alex Newman
+
+  This product includes software developed for the Claude-Mem project.
+
+  Licensed under the Apache License, Version 2.0.
+
+  If other attributions are required by dependencies or included code, add them here.
+
+
+NVIDIA NemoClaw
+---------------
+Source:    https://github.com/NVIDIA/NemoClaw
+           (nemoclaw/src/security/secret-scanner.ts and its test, in the v0.0.x tags)
+Copyright: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+Licence:   Apache License 2.0 (LICENSES/Apache-2.0.txt)
+
+These files are ported from it to Go and were changed. The header of secretscan.go lists
+the changes.
+
+  internal/secretmask/secretscan.go
+  cmd/guardrails/secretscan_test.go
+
+
+gitleaks
+--------
+Source:    https://github.com/gitleaks/gitleaks (v8.30.1)
+Copyright: Copyright (c) 2019 Zachary Rice
+Licence:   MIT License (LICENSES/MIT-gitleaks.txt)
+
+gitleaks' default rules are included as data, converted to Go by tools/gitleaksrules,
+with some rules left out (the header of rules_gen.go lists them).
+
+  cmd/guardrails/secretrules/rules_gen.go
+  cmd/guardrails/secretrules/detect.go (a small detector that follows the library's steps)
+  internal/secretmask/secretgitleaks.go (applies the rules; carries the notice)
+  cmd/guardrails/secretrules/testdata/parity.json.gz
