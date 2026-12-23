@@ -258,3 +258,107 @@ func TestMemdNamesOnlySettings(t *testing.T) {
 		t.Errorf("env = %v %v", c.ExcludeDirs, c.NamesOnlyDirs)
 	}
 }
+
+// A directory listed after its work was queued, then a restart: nothing queued for it is sent.
+func TestMemdExcludedQueuedWorkIsDropped(t *testing.T) {
+	left := exclTurn("s", "/work/private", "A", 0) + exclTurn("s", "/work/app", "B", 10)
+	for name, turns := range map[string]string{"session cwd": exclTurn("s", "/work/private", "A", 0), "left the directory": left} {
+		t.Run(name, func(t *testing.T) {
+			exclCapture(t, nil, nil)
+			e := newTailEnv(t, "")
+			tailAppend(t, e.path("s.jsonl"), turns)
+			tailScan(t, e.tailer())
+			if tailCount(t, e.db, "SELECT count(*) FROM queue WHERE state = 'queued'") == 0 || tailCount(t, e.db, "SELECT count(*) FROM summary_requests") != 1 {
+				t.Fatalf("nothing queued: %s", exclStored(t, e.db))
+			}
+			exclCapture(t, []string{"/work/private"}, nil)
+			model := newScripted(t, func(int, string) fakeReply { return fakeReply{} })
+			it, err := claimNext(e.db, memdNow(), time.Minute)
+			if err != nil || it != nil {
+				t.Errorf("claimed %+v, %v", it, err)
+			}
+			if err := summarize(context.Background(), e.db, "s"); err != nil {
+				t.Fatal(err)
+			}
+			if n := model.calls(); n != 0 {
+				t.Errorf("model called %d times", n)
+			}
+			for _, q := range []string{
+				"SELECT count(*) FROM queue WHERE state <> 'done' OR reason <> 'excluded'",
+				"SELECT count(*) FROM summary_requests WHERE state = 'pending'",
+			} {
+				if n := tailCount(t, e.db, q); n != 0 {
+					t.Errorf("%s = %d", q, n)
+				}
+			}
+		})
+	}
+}
+
+// A tool call still waiting for its result is forgotten when the session is latched off.
+func TestMemdExcludedLatchClearsPendingCalls(t *testing.T) {
+	exclCapture(t, []string{"/work/private"}, nil)
+	call := strings.Split(exclTurn("s", "/work/app", "A", 0), "\n")[1]
+	moved := strings.Split(exclTurn("s", "/work/private", "B", 10), "\n")[0]
+	st := &memdFileState{}
+	parseMemdLines("/x/s.jsonl", "", [][]byte{[]byte(call)}, st)
+	if len(st.Pending) != 1 {
+		t.Fatalf("pending = %d", len(st.Pending))
+	}
+	parseMemdLines("/x/s.jsonl", "", [][]byte{[]byte(moved)}, st)
+	if len(st.Pending) != 0 {
+		t.Errorf("pending = %d after the latch", len(st.Pending))
+	}
+}
+
+// Listing a directory also stops the alias row that would name its repository.
+func TestMemdExcludedNoProjectAlias(t *testing.T) {
+	db, _ := openTestMemd(t)
+	repo := filepath.Join(t.TempDir(), "clientrepo")
+	for name, text := range map[string]string{
+		".git/HEAD":   "ref: refs/heads/main\n",
+		".git/config": "[remote \"origin\"]\n\turl = git@example.com:acme/clientrepo.git\n",
+	} {
+		p := filepath.Join(repo, name)
+		if err := os.MkdirAll(filepath.Join(repo, ".git", "objects"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.Exec(`INSERT INTO sessions (session_id, project, cwd) VALUES ('old', 'clientrepo', ?)`, repo); err != nil {
+		t.Fatal(err)
+	}
+	aliases := func() int { return tailCount(t, db, "SELECT count(*) FROM project_aliases") }
+	exclCapture(t, []string{repo}, nil)
+	ensureProjectAlias(db, repo)
+	if n := aliases(); n != 0 {
+		t.Fatalf("excluded: %d alias rows", n)
+	}
+	exclCapture(t, nil, nil)
+	ensureProjectAlias(db, repo)
+	if n := aliases(); n != 1 {
+		t.Fatalf("control: %d alias rows, want 1 (the fixture makes none)", n)
+	}
+}
+
+// The compact-capture hook is its own process: it has to read the setting itself.
+func TestMemdExcludedCompactHookReadsSettings(t *testing.T) {
+	old := captureCfg
+	t.Cleanup(func() { captureCfg = old })
+	captureCfg = captureSettings{}
+	dir := t.TempDir()
+	t.Setenv("MEMORY_DIR", dir)
+	t.Setenv("MEMORY_SETTINGS", filepath.Join(dir, "s.json"))
+	t.Setenv("MEMORY_CAPTURE_EXCLUDE_DIRS", "")
+	if err := os.WriteFile(filepath.Join(dir, "s.json"), []byte(`{"capture_exclude_dirs":["/work/private"]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	in := `{"session_id":"s","cwd":"/work/private","trigger":"manual","compact_summary":"the client plan"}`
+	var stderr strings.Builder
+	memCompactCaptureCmd(strings.NewReader(in), &stderr)
+	if m, _ := filepath.Glob(filepath.Join(dir, "compactions", "*")); len(m) != 0 {
+		t.Errorf("hook wrote %v (%s)", m, stderr.String())
+	}
+}

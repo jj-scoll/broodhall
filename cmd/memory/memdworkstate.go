@@ -119,6 +119,9 @@ func workStateFoldRows(db *sql.DB, project string) (map[string]*wsList, error) {
 		if err := rows.Scan(&name, &raw, &at); err != nil {
 			return nil, fmt.Errorf("work_state: scan: %w", err)
 		}
+		// Rows written before names were masked fold into the list their name masks to, so the
+		// name as written still reads and closes them.
+		name = memdRedactName(name)
 		var fields map[string]any
 		if err := json.Unmarshal([]byte(raw), &fields); err != nil {
 			return nil, fmt.Errorf("work_state: decode row in %q: %w", name, err)

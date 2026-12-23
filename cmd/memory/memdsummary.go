@@ -132,13 +132,23 @@ func summarize(ctx context.Context, db *sql.DB, sessionID string) error {
 	if err != nil {
 		return fmt.Errorf("read summary request: %w", err)
 	}
-	payload, empty, err := summaryPayload(db, sessionID)
+	off, err := memdSessionOff(db, sessionID)
 	if err != nil {
 		return err
 	}
-	if empty {
+	payload, reason := "", "excluded"
+	if !off {
+		var empty bool
+		if payload, empty, err = summaryPayload(db, sessionID); err != nil {
+			return err
+		}
+		if reason = ""; empty {
+			reason = "empty"
+		}
+	}
+	if reason != "" {
 		return withWrite(func() error {
-			_, err := settleSummary(db, sessionID, attempts, gen, "done", "empty", nil)
+			_, err := settleSummary(db, sessionID, attempts, gen, "done", reason, nil)
 			return err
 		})
 	}

@@ -23,6 +23,7 @@ import (
 	"bufio"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log"
 	"os"
@@ -225,6 +226,34 @@ func memdLatchOff(path string, from int64, st *memdFileState) {
 	if i := strings.Index(path, "/subagents/"); i >= 0 && !st.Off {
 		st.Off, st.parentRead = memdRanOff(captureCfg, path[:i]+".jsonl", st.parentRead, -1)
 	}
+}
+
+// memdSessionOff reports whether work already stored for a session is now off: the directory
+// was listed after it was queued. It checks the session's directory and its transcripts.
+func memdSessionOff(db *sql.DB, sessionID string) (bool, error) {
+	if len(captureCfg.ExcludeDirs) == 0 {
+		return false, nil
+	}
+	rows, err := db.Query(`SELECT cwd, '' FROM sessions WHERE session_id = $1
+		UNION ALL SELECT '', path FROM transcript_offsets WHERE session_id = $1`, sessionID)
+	if err != nil {
+		return false, fmt.Errorf("excluded session check: %w", err)
+	}
+	defer rows.Close()
+	off := false
+	for rows.Next() {
+		var cwd, path string
+		if err := rows.Scan(&cwd, &path); err != nil {
+			return false, fmt.Errorf("excluded session check: %w", err)
+		}
+		if !off {
+			off = captureCfg.off(cwd)
+		}
+		if !off && path != "" {
+			off, _ = memdRanOff(captureCfg, path, 0, -1)
+		}
+	}
+	return off, rows.Err()
 }
 
 // memdUnlessOff refuses a tool that writes, when it is called from an excluded directory.

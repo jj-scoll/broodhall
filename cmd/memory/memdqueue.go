@@ -148,6 +148,16 @@ func claimNext(db *sql.DB, now time.Time, lease time.Duration) (*queueItem, erro
 				continue
 			}
 		}
+		off, err := memdSessionOff(db, it.SessionID)
+		if err != nil {
+			return nil, err
+		}
+		if off {
+			if _, err := finish(db, it.ID, it.Attempts, "done", "excluded"); err != nil {
+				return nil, err
+			}
+			continue
+		}
 		if shouldSkip(it.ToolName, bashCommand(it.ToolName, it.Input)) {
 			if _, err := finish(db, it.ID, it.Attempts, "done", "skip"); err != nil {
 				return nil, err

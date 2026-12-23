@@ -83,3 +83,27 @@ func TestMemdWorkStateMasksPairsKeysAndLists(t *testing.T) {
 		t.Errorf("deleted keys still shown: %q %v", out, err)
 	}
 }
+
+// Rows stored before names were masked can still be read and closed by the name they were
+// written under.
+func TestMemdWorkStateOldNamesStayReachable(t *testing.T) {
+	db, _ := openTestMemd(t)
+	cwd := "/work/demo"
+	old := "deploy token=" + "Kx9aaQ4Zw" + "7tRmP2vLd"
+	for _, list := range []string{"api:v2", "key=prod", old} {
+		if err := workStateAppend(db, projectKey(cwd), list, map[string]any{"task": "ship", "status": "todo"}); err != nil {
+			t.Fatal(err)
+		}
+		out, err := memWorkStateRead(db, map[string]any{"list": list, "cwd": cwd})
+		if err != nil || !strings.Contains(out, "ship") {
+			t.Errorf("read %q: %q %v", list, out, err)
+		}
+		if _, err := memWorkStateWrite(db, map[string]any{"list": list, "cwd": cwd, "fields": map[string]any{"status": "done"}}); err != nil {
+			t.Fatal(err)
+		}
+		lists, err := workStateFold(db, projectKey(cwd))
+		if err != nil || len(lists) != 0 {
+			t.Errorf("%q still open: %v %v", list, lists, err)
+		}
+	}
+}
