@@ -47,12 +47,12 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - run: go vet ./cmd/guardrails/...
+      - run: go vet ./cmd/guardrails/... ./internal/...
       # Compile the test binary in its own step, so step times split build from run.
-      - run: go test -run '^$' ./cmd/guardrails/...
+      - run: go test -run '^$' ./cmd/guardrails/... ./internal/...
       - run: |
           set -o pipefail
-          go test -v ./cmd/guardrails/... | tee "$RUNNER_TEMP/go-test.log"
+          go test -v ./cmd/guardrails/... ./internal/... | tee "$RUNNER_TEMP/go-test.log"
       - name: Slowest tests
         if: always()
         run: |
