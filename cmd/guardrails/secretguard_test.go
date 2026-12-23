@@ -313,7 +313,7 @@ func TestSearchWalkBudgetAndSkips(t *testing.T) {
 	}
 	const self = "/bin/guardrails"
 	g := newSecretGuard(env.Home, "", env.Cwd)
-	if g.searchHoldsNamed([]string{"-rn", "x", "."}, false) {
+	if g.searchHoldsNamed("grep", []string{"-rn", "x", "."}, false, true) {
 		t.Fatal("a clean tree within the budget holds nothing")
 	}
 	reset := func() { clear(searchWalkMemo) }
@@ -323,7 +323,7 @@ func TestSearchWalkBudgetAndSkips(t *testing.T) {
 		os.MkdirAll(filepath.Join(env.Cwd, d, "p"), 0o700)
 		os.WriteFile(filepath.Join(env.Cwd, d, "p", ".env"), []byte("x\n"), 0o600)
 	}
-	if g.searchHoldsNamed([]string{"-rn", "x", "."}, false) {
+	if g.searchHoldsNamed("grep", []string{"-rn", "x", "."}, false, true) {
 		t.Error("a .env under node_modules, vendor, .direnv or .git was walked")
 	}
 	reset()
@@ -331,7 +331,8 @@ func TestSearchWalkBudgetAndSkips(t *testing.T) {
 	old, now := searchWalkNow, time.Unix(0, 0)
 	searchWalkNow = func() time.Time { now = now.Add(time.Hour); return now }
 	t.Cleanup(func() { searchWalkNow = old })
-	if !g.searchHoldsNamed([]string{"-rn", "x", "."}, false) {
+	g = newSecretGuard(env.Home, "", env.Cwd) // the deadline is per command
+	if !g.searchHoldsNamed("grep", []string{"-rn", "x", "."}, false, true) {
 		t.Error("an exhausted budget must fail closed")
 	}
 	if got, ok := secretRewrite(env, "grep -rn x .", self); !ok || !strings.Contains(got, "--by-file") {
@@ -346,5 +347,74 @@ func TestSearchWalkBudgetAndSkips(t *testing.T) {
 	}
 	if calls != 0 {
 		t.Errorf("non-recursive commands walked (%d clock reads)", calls)
+	}
+}
+
+// The caps on entries and directories decide when a walk gives up; the clock is only a
+// backstop, so a slow machine does not change the answer.
+func TestSearchWalkCapDecidesNotTheClock(t *testing.T) {
+	if searchWalkCap != 20000 || searchWalkDirCap != 5000 {
+		t.Fatalf("caps are %d and %d; this test builds trees of that size", searchWalkCap, searchWalkDirCap)
+	}
+	deadline := time.Now().Add(2 * time.Minute) // a loaded machine builds the trees slowly
+	inTime := func() {
+		if time.Now().After(deadline) {
+			t.Fatal("building the trees took too long")
+		}
+	}
+	env := secretEnv(t)
+	dirs, files := filepath.Join(env.Cwd, "dirs"), filepath.Join(env.Cwd, "files")
+	mkdirs := func(from, to int) {
+		for i := from; i < to; i++ {
+			inTime()
+			if err := os.MkdirAll(filepath.Join(dirs, strconv.Itoa(i)), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	mkfiles := func(from, to int) {
+		os.MkdirAll(files, 0o700)
+		for i := from; i < to; i++ {
+			inTime()
+			if err := os.WriteFile(filepath.Join(files, strconv.Itoa(i)), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	var clock time.Time
+	var step time.Duration
+	old := searchWalkNow
+	searchWalkNow = func() time.Time { clock = clock.Add(step); return clock }
+	t.Cleanup(func() { searchWalkNow = old })
+	holds := func(dir string) bool {
+		clear(searchWalkMemo)
+		clock = time.Unix(0, 0)
+		return newSecretGuard(env.Home, "", env.Cwd).searchHoldsNamed("grep", []string{"-rn", "x", dir}, false, true)
+	}
+	mkdirs(0, searchWalkDirCap-100)
+	step = 0
+	if holds("dirs") {
+		t.Error("a tree under the caps holds nothing")
+	}
+	step = 10 * time.Millisecond // a slow walk of about 3 seconds still answers from the tree
+	if holds("dirs") {
+		t.Error("a slow walk under the caps was given up")
+	}
+	step = time.Minute
+	if !holds("dirs") {
+		t.Error("a stalled walk must fail closed")
+	}
+	step = 0
+	mkdirs(searchWalkDirCap-100, searchWalkDirCap+1)
+	if !holds("dirs") {
+		t.Error("a tree over the directory cap must fail closed")
+	}
+	mkfiles(0, searchWalkCap-100)
+	if holds("files") {
+		t.Error("files under the entry cap hold nothing")
+	}
+	mkfiles(searchWalkCap-100, searchWalkCap+1)
+	if !holds("files") {
+		t.Error("a tree over the entry cap must fail closed")
 	}
 }

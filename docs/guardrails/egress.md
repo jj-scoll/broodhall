@@ -17,10 +17,12 @@ The guard looks at commands that send data off the machine:
   `gh release create|edit|upload`, `gh gist create|edit`, and any `gh api` call.
 - `curl` and `wget`.
 - `aws s3 cp`, `mv` and `sync` that upload a local path to an `s3://` destination.
+- Every MCP tool, for a **secret** only, whatever the tool is called, except this
+  marketplace's memory tools, which stay on your machine.
 - MCP tools whose name has a write verb in it (`send`, `create`, `update`, `add`, `reply`,
-  `forward`, `upload`, `comment`, `post`, `edit`, `transition`, `batch`, `draft`). The match
-  is on any part of the name, so some read tools count as writes too, such as `list_drafts`
-  (draft) and `get_address_book` (add).
+  `forward`, `upload`, `comment`, `post`, `edit`, `transition`, `batch`, `draft`), for email
+  addresses and phone numbers as well. The match is on any part of the name, so some read
+  tools count as writes too, such as `list_drafts` (draft) and `get_address_book` (add).
 - `WebFetch`: the request goes to the URL's server, so the guard scans the URL, query string
   included, for a secret, an outside email address or a phone number. The `prompt` argument
   stays on your machine and is not scanned.
@@ -33,6 +35,12 @@ files it uploads, such as a `--body-file`, `curl -d @file`, `-F key=@file`, `-T`
 scans every string in the input, and a local file named under a key that has `path` or `file`
 in it.
 
+One call scans at most 4 MiB, each file once, because the scan takes about a second per MiB.
+This holds for every file named under a `path` or `file` key, so an MCP tool handed a large
+local file asks, whether or not it uploads it. PNG, JPEG, GIF and WebP files are told by
+their first bytes and not scanned, so a secret written into one, or text behind such a header,
+is not seen. A large PDF or archive still asks.
+
 It asks when the scan finds:
 
 | Finding | Asks when |
@@ -40,7 +48,7 @@ It asks when the scan finds:
 | A secret | the text or file holds a token or key in a known shape: the guard's own patterns (GitHub, AWS, Slack, npm, Anthropic, OpenAI, Google, private keys and others) and the [gitleaks](https://github.com/gitleaks/gitleaks) default rules (about 220 more provider formats, such as GitLab, Stripe, SendGrid and PyPI tokens), except its `generic-api-key` rule |
 | An outside email address | the address is not yours (see below) |
 | A phone number | the text holds a North American style number such as `555-123-4567` |
-| A payload it cannot read | stdin fed by a pipe, a directory, a file over 4 MiB, a device or pipe file, or a file that does not exist yet and is not written from a heredoc, `echo` or `printf` in the same command |
+| A payload it cannot read | stdin fed by a pipe, a directory, a file over 4 MiB, more than 4 MiB of files and tool input in one call, a device or pipe file, or a file that does not exist yet and is not written from a heredoc, `echo` or `printf` in the same command |
 
 ```text
 ASK: this call sends data off the machine and the command text holds an outside email address (@acme-corp.test). Confirm with the user before running it.
@@ -71,7 +79,10 @@ MCP tools, `WebFetch` and `WebSearch` reach this guard through the plugin's `Web
   upload whose file holds none: `curl https://example.com`,
   `gh pr create --title t --body "plain text"`, `gh issue comment 5 --body-file notes.md` with a
   clean `notes.md`.
-- `gh` reads such as `gh pr view`, and MCP tools whose name has no write verb.
+- `gh` reads such as `gh pr view`. MCP tools whose name has no write verb, unless they carry a
+  secret.
+- Image and systemd unit names that look like addresses, such as `logo@2x.png` and
+  `getty@tty1.service`.
 - `git push`: it sends commits, which you review as diffs, so this guard does not scan it.
   (Session links are a separate check: see [Session URLs](session-urls.md).)
 

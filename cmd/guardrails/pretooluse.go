@@ -69,7 +69,7 @@ func decide(env *guardEnv, cmd string) decision {
 	// Destructive git verbs: the user confirms each one.
 	var rule, what string
 	if cmds, ok := parseShell(cmd); ok {
-		rule, what = gitDestructive(cmds)
+		rule, what = gitDestructive(cmds, cmd, env.Cwd, env.Home)
 	} else {
 		rule, what = gitDestructiveText(cmd)
 	}

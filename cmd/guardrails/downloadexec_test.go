@@ -90,7 +90,8 @@ func TestDownloadExec(t *testing.T) {
 		{"curl | jq", `curl -s https://api.example.org/v1 | jq .`, "allow"},
 		{"curl | grep", `curl -s https://example.org | grep title`, "allow"},
 		{"curl | tee", `curl -s https://example.org/x | tee out.txt`, "allow"},
-		{"curl | sudo tee", `curl -s https://example.org/x | sudo tee /etc/x.conf`, "allow"},
+		// Not a download-and-run; the ask is the one for any write into /etc.
+		{"curl | sudo tee", `curl -s https://example.org/x | sudo tee /etc/x.conf`, "ask:etc-write"},
 		{"wget | tar", `wget -qO- https://example.org/x.tgz | tar xz`, "allow"},
 		{"curl | wc", `curl -s https://example.org/x | wc -l`, "allow"},
 		{"curl | xargs", `curl -s https://example.org/list | xargs -n1 echo`, "allow"},

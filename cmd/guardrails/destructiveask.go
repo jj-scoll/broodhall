@@ -2,7 +2,8 @@ package main
 
 // Destructive commands outside git that delete what no undo brings back: terraform, tofu or
 // terragrunt destroy (and apply -destroy), aws s3 rm --recursive and aws s3 rb --force, and
-// find -delete or find -exec rm. They ask, as the destructive git verbs do (gitdestructive.go),
+// find -delete or find -exec rm, and writes into /etc or onto a disk by a command
+// (shellrules.go). They ask, as the destructive git verbs do (gitdestructive.go),
 // and have no switch, like download-exec.
 
 import (
@@ -15,9 +16,40 @@ func destructiveAsk(cmd, home string) decision {
 	if !ok {
 		return decision{}
 	}
+	etc := "" // the directory under /etc that an earlier cd moved to
 	for _, c := range cmds {
+		if len(c.Words) > 0 && (c.Words[0] == "cd" || c.Words[0] == "pushd") {
+			next := ""
+			if len(c.Words) == 2 {
+				next = c.Words[1]
+				if !path.IsAbs(next) && etc != "" && next != "-" && !strings.HasPrefix(next, "~") {
+					next = path.Join(etc, next)
+				}
+			}
+			etc = ""
+			if inEtc(path.Clean(next)) {
+				etc = path.Clean(next)
+			}
+			continue
+		}
+		if etc != "" && len(c.Words) > 1 {
+			switch name := path.Base(c.Words[0]); name {
+			case "tee", "cp", "mv", "install", "sed":
+				if rule, what := argvWriteAsk(name, underEtc(etc, c.Words[1:])); rule != "" {
+					return decision{Ask: true, Rule: rule, Msg: "ASK: " + what + ". Confirm with the user before running it."}
+				}
+			}
+		}
 		if rule, what := argvDestructiveAsk(c.Words, home); rule != "" {
 			return decision{Ask: true, Rule: rule, Msg: "ASK: " + what + ". Confirm with the user before running it."}
+		}
+		for _, r := range c.Redirs {
+			switch r.Op {
+			case ">", ">>", ">|", "&>", "&>>":
+				if isDisk(r.Target) {
+					return decision{Ask: true, Rule: "disk-write", Msg: "ASK: " + diskWrite + ". Confirm with the user before running it."}
+				}
+			}
 		}
 	}
 	return decision{}
@@ -78,7 +110,7 @@ func argvDestructiveAsk(w []string, home string) (rule, what string) {
 			return "find-delete", "find -delete (or -exec rm) removes every file the expression matches, with no undo; run the same find without it first to see the list"
 		}
 	}
-	return "", ""
+	return argvWriteAsk(name, args)
 }
 
 // dynamicNames are the commands whose arguments the guard can judge on their own.

@@ -12,11 +12,14 @@ package main
 // puts this scan at about 30 asks in 2,865 egress calls (20 inline addresses, 21 of them at
 // the user's own domain and so allowed here; 16 uploads of files made by another command; 10 piped stdin).
 //
-// Limits: Bash only (MCP write tools need their own PreToolUse matcher); git push is not
-// scanned (it sends commits, reviewed as diffs); aws s3api and sends hidden in bash -c or a
-// script are not parsed; only emails and phone numbers count as PII here.
+// Tools: every MCP call and the outbound built-ins are scanned for secrets, whatever they are
+// called; email and phone findings, where the noise is, only for MCP tools with a write verb.
+//
+// Limits: git push is not scanned (it sends commits, reviewed as diffs); aws s3api and sends
+// hidden in bash -c or a script are not parsed; only emails and phone numbers count as PII here.
 
 import (
+	"io"
 	"os"
 	"os/exec"
 	"path"
@@ -37,6 +40,60 @@ var egressOwn = func() ([]string, string) {
 }
 
 const egressMaxFile = 4 << 20
+
+// egressMaxTotal bounds the bytes one call scans, files and tool input together. The scan
+// takes about a second per MB, and a hook that overruns its timeout guards nothing.
+var egressMaxTotal int64 = 4 << 20
+
+// egressBudget is what one call may still scan, and the files it already has.
+type egressBudget struct {
+	left int64
+	seen map[string]bool
+}
+
+func newEgressBudget() *egressBudget { return &egressBudget{egressMaxTotal, map[string]bool{}} }
+
+// file scans the regular file at p, once, and asks when it cannot be read within the limits.
+func (b *egressBudget) file(p string, fi os.FileInfo, scan func(text, where string) decision) decision {
+	if b.seen[p] {
+		return decision{}
+	}
+	b.seen[p] = true
+	if isImage(p) {
+		return decision{}
+	}
+	switch {
+	case fi.Size() > egressMaxFile:
+		return egressAsk("unscanned", "uploads "+p+", which is too large for the guard to scan.")
+	case fi.Size() > b.left:
+		return egressAsk("unscanned", "uploads "+p+", which takes the call past what the guard scans at once.")
+	}
+	b.left -= fi.Size()
+	data, err := os.ReadFile(p)
+	if err != nil {
+		return egressAsk("unscanned", "uploads "+p+", which the guard can't read.")
+	}
+	return scan(string(data), "the file "+p)
+}
+
+// isImage reports whether p starts as a PNG, JPEG, GIF or WebP does. The text scan finds
+// nothing in compressed pixels, and reading them would spend the budget.
+func isImage(p string) bool {
+	f, err := os.Open(p)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	b := make([]byte, 12)
+	n, _ := io.ReadFull(f, b)
+	s := string(b[:n])
+	return strings.HasPrefix(s, "\x89PNG") || strings.HasPrefix(s, "\xff\xd8\xff") || strings.HasPrefix(s, "GIF87a") ||
+		strings.HasPrefix(s, "GIF89a") || len(s) == 12 && s[:4] == "RIFF" && s[8:] == "WEBP"
+}
+
+// egressLocal is this marketplace's memory server: it reads files and keeps what it is told
+// on this machine.
+const egressLocal = "mcp__plugin_memory_memory__"
 
 var egressFallback = regexp.MustCompile(`(?:^|[;&|(\s])(?:gh|curl|wget)\s|aws\s.*\bs3\s+(?:cp|mv|sync)\s`)
 
@@ -179,6 +236,7 @@ func egressRule(env *guardEnv, cmd string) decision {
 	if d := egressScan(cmd, "the command text"); d.Ask {
 		return d
 	}
+	budget := newEgressBudget()
 	for _, s := range sends {
 		fi, err := os.Stat(s.path)
 		switch {
@@ -190,25 +248,31 @@ func egressRule(env *guardEnv, cmd string) decision {
 			return egressAsk("unscanned", "uploads the directory "+s.path+", which the guard doesn't scan.")
 		case !fi.Mode().IsRegular(): // a device or FIFO could block the hook forever
 			return egressAsk("unscanned", "uploads "+s.path+", which is not a regular file the guard can scan.")
-		case fi.Size() > egressMaxFile:
-			return egressAsk("unscanned", "uploads "+s.path+", which is too large for the guard to scan.")
 		}
-		b, err := os.ReadFile(s.path)
-		if err != nil {
-			return egressAsk("unscanned", "uploads "+s.path+", which the guard can't read.")
-		}
-		if d := egressScan(string(b), "the file "+s.path); d.Ask {
+		if d := budget.file(s.path, fi, egressScan); d.Ask {
 			return d
 		}
 	}
 	return decision{}
 }
 
+// secretScanAsk asks when text holds a secret.
+func secretScanAsk(text, where string) decision {
+	if m := scanSecrets(text); len(m) > 0 {
+		return egressAsk("secret", where+" holds a secret ("+m[0].Pattern+" "+m[0].Redacted+").")
+	}
+	return decision{}
+}
+
+// notMailRE matches the "domain" of logo@2x.png or getty@tty1.service: an image or systemd
+// unit suffix that is no top-level domain.
+var notMailRE = regexp.MustCompile(`\.(?:png|jpe?g|gif|svg|webp|avif|ico|service|socket|timer|mount|automount|target|slice|scope|device|swap)$`)
+
 // egressScan asks when text holds a secret, an outside email address or a phone number.
 // The reason names the address's domain only, so it carries no PII itself.
 func egressScan(text, where string) decision {
-	if m := scanSecrets(text); len(m) > 0 {
-		return egressAsk("secret", where+" holds a secret ("+m[0].Pattern+" "+m[0].Redacted+").")
+	if d := secretScanAsk(text, where); d.Ask {
+		return d
 	}
 	var own []string
 	domain, looked := "", false
@@ -216,7 +280,7 @@ func egressScan(text, where string) decision {
 		e = strings.ToLower(e)
 		local, d, _ := strings.Cut(e, "@")
 		// unq.gbl.spaces is a Teams chat-thread id (19:...@unq.gbl.spaces), not a person.
-		if strings.Contains(e, "noreply") || local == "git" || d == "example.com" || d == "example.org" || d == "example.net" || d == "unq.gbl.spaces" {
+		if strings.Contains(e, "noreply") || local == "git" || d == "example.com" || d == "example.org" || d == "example.net" || d == "unq.gbl.spaces" || notMailRE.MatchString(d) {
 			continue
 		}
 		if !looked {
@@ -402,13 +466,18 @@ func positionals(args []string, valueFlags ...string) []string {
 	return out
 }
 
-// egressToolVerb picks the MCP tools that send or store data elsewhere by their name's last part.
+// egressToolVerb picks the MCP tools whose input is also scanned for email addresses and
+// phone numbers, by their name's last part.
 var egressToolVerb = regexp.MustCompile(`(?i)send|create|update|add|reply|forward|upload|comment|post|edit|transition|batch|draft`)
 
+// egressBuiltins are the built-in tools that send data off the machine, besides WebFetch and
+// WebSearch. They reach this rule only where the hook matcher names them.
+var egressBuiltins = map[string]bool{"Artifact": true, "SendUserFile": true, "RemoteTrigger": true}
+
 // egressToolDecision scans what a tool sends off the machine. For WebFetch that is the url,
-// for WebSearch the query (secrets only). For an MCP write tool it is every string in the
-// input (nested included) and any existing regular local file named under a key holding
-// "path" or "file". ok=false when the rule doesn't apply.
+// for WebSearch the query (secrets only). For an MCP call or an outbound built-in it is every
+// string in the input (nested included) and any existing regular local file named under a
+// key holding "path" or "file". ok=false when the rule doesn't apply.
 func egressToolDecision(tool string, input map[string]any, cwd string) (decision, bool) {
 	switch tool {
 	case "WebFetch":
@@ -420,14 +489,15 @@ func egressToolDecision(tool string, input map[string]any, cwd string) (decision
 		// The query goes to a search provider. Only a secret counts: people search for
 		// names and addresses all the time, and a prompt on each would be noise.
 		q, _ := input["query"].(string)
-		if m := scanSecrets(q); len(m) > 0 {
-			return egressAsk("secret", "the WebSearch query holds a secret ("+m[0].Pattern+" "+m[0].Redacted+")."), true
-		}
-		return decision{}, true
+		return secretScanAsk(q, "the WebSearch query"), true
 	}
-	i := strings.LastIndex(tool, "__")
-	if !strings.HasPrefix(tool, "mcp__") || i < 0 || !egressToolVerb.MatchString(tool[i+2:]) {
+	mcp := strings.HasPrefix(tool, "mcp__")
+	if !mcp && !egressBuiltins[tool] || strings.HasPrefix(tool, egressLocal) {
 		return decision{}, false
+	}
+	scan := secretScanAsk
+	if i := strings.LastIndex(tool, "__"); mcp && egressToolVerb.MatchString(tool[i+2:]) {
+		scan = egressScan
 	}
 	var texts, files []string
 	var walk func(key string, v any)
@@ -449,17 +519,23 @@ func egressToolDecision(tool string, input map[string]any, cwd string) (decision
 		}
 	}
 	walk("", input)
-	if d := egressScan(strings.Join(texts, "\n"), "the "+tool+" input"); d.Ask {
+	budget := newEgressBudget()
+	text := strings.Join(texts, "\n")
+	if budget.left -= int64(len(text)); budget.left < 0 {
+		return egressAsk("unscanned", "the "+tool+" input is larger than the guard scans at once."), true
+	}
+	if d := scan(text, "the "+tool+" input"); d.Ask {
 		return d, true
 	}
 	for _, p := range files {
-		if fi, err := os.Stat(p); err != nil || !fi.Mode().IsRegular() || fi.Size() > egressMaxFile {
-			continue // not a local file (a remote path, a name) or one this rule doesn't read
+		fi, err := os.Stat(p)
+		if err != nil || !fi.Mode().IsRegular() {
+			continue // not a local file: a remote path, a name
 		}
-		if b, err := os.ReadFile(p); err == nil {
-			if d := egressScan(string(b), "the file "+p); d.Ask {
-				return d, true
-			}
+		if d := budget.file(p, fi, scan); d.Ask {
+			// A tool handed a path may not upload it.
+			d.Msg = strings.Replace(d.Msg, "and uploads ", "and is handed ", 1)
+			return d, true
 		}
 	}
 	return decision{}, true
