@@ -13,6 +13,7 @@ package secretmask
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"regexp"
 	"sort"
 	"strings"
@@ -56,7 +57,7 @@ var (
 )
 
 func (x Masker) mask(s string, narrow bool) string {
-	lines := strings.Split(x.maskArgFlags(x.maskHeaders(x.MaskShapes(s))), "\n")
+	lines := strings.Split(x.maskArgFlags(x.maskHeaders(x.maskEscaped(x.MaskShapes(s)))), "\n")
 	for i, l := range lines {
 		if narrow && goTestLineRE.MatchString(l) {
 			continue
@@ -84,15 +85,22 @@ func (x Masker) MaskPair(key, value string) string {
 	return masked
 }
 
-// MaskName masks a name, such as a JSON key: secret shapes and URL passwords, and key=value
-// pairs only in a name without spaces, so that "auth: follow-ups" stays as written.
+// MaskName masks a name, such as a list name or a JSON key: secret shapes, URL passwords, and
+// the value of a key=value pair under a secret key when it looks like a secret. Ordinary
+// names (api:v2, sort_key, key=prod) stay as written.
 func (x Masker) MaskName(s string) string {
-	s = x.MaskShapes(s)
-	if !strings.ContainsAny(s, " \t\r\n") {
-		s = x.MaskNarrow(s)
-	}
-	return s
+	return namePairRE.ReplaceAllStringFunc(x.MaskShapes(s), func(m string) string {
+		sub := namePairRE.FindStringSubmatch(m)
+		v := sub[2]
+		if !isSecretKey(sub[1]) || onlyTagRE.MatchString(v) ||
+			len(v) < 20 && (len(v) < 6 || !strings.ContainsAny(v, "0123456789")) {
+			return m
+		}
+		return sub[1] + "=" + x.Tag("secret", v)
+	})
 }
+
+var namePairRE = regexp.MustCompile(`([A-Za-z0-9_.-]+)=([^\s=&,;]+)`)
 
 var (
 	// strongKeyRE is a secret word whose value is never prose.
@@ -171,8 +179,12 @@ func (x Masker) maskKeyValues(line string) string { return x.walkKeyValues(line,
 
 // walkKeyValues is the shared walk. With narrow set (memory only) an unquoted value is just
 // its first whitespace-delimited token (see narrowToken) and the walk goes on after it.
+//
+// A value ends before that cut only where its end is certain: at the quote that closes it, or
+// where the line parses as JSON. Masking too much is a nuisance; too little cannot be undone.
 func (x Masker) walkKeyValues(line string, narrow bool) string {
 	var b strings.Builder
+	doc := jsonDoc{line: line}
 	for {
 		m := keyCandRE.FindStringSubmatchIndex(line)
 		if m == nil {
@@ -180,20 +192,21 @@ func (x Masker) walkKeyValues(line string, narrow bool) string {
 		}
 		b.WriteString(line[:m[1]])
 		key, rest := line[m[2]:m[3]], line[m[1]:]
-		// A "--flag=value" string, as in a JSON args array, ends at its closing quote.
-		quotedFlag := key[0] == '-' && m[2] > 0 && line[m[2]-1] == '"' && line[m[3]:m[1]] == "="
-		bound := valueBound(line, m)
 		line = rest
-		if flag := key[0] == '-'; flag && quietFlagRE.MatchString(normKey(key)) ||
-			!isSecretKey(key) && !(flag && secretFlagRE.MatchString(strings.TrimLeft(normKey(key), "_"))) {
+		flag := key[0] == '-'
+		if !isSecretKey(key) && !(flag && secretFlagRE.MatchString(strings.TrimLeft(normKey(key), "_"))) {
 			continue
 		}
-		if quotedFlag {
-			if end := closingQuote(`"`+rest) - 1; end > 0 {
-				if v := rest[:end]; maskable(v) {
-					b.WriteString(x.Tag("secret", v))
-					line = rest[end:]
-				}
+		// Every rest is a suffix of the whole line, so its offset follows from its length.
+		limit, literal, certain := doc.end(len(doc.line) - len(rest))
+		if flag && quietFlagRE.MatchString(normKey(key)) {
+			v := rest
+			if certain {
+				v = rest[:limit]
+			} else if i := strings.IndexAny(v, " \t\r"); i >= 0 {
+				v = v[:i]
+			}
+			if plainVersionRE.MatchString(v) {
 				continue
 			}
 		}
@@ -206,13 +219,16 @@ func (x Masker) walkKeyValues(line string, narrow bool) string {
 				continue
 			}
 		}
-		if bound != "" {
-			// A tag from an earlier pass is part of the value: its "]" does not end it.
-			v, from := rest, len(leadingTagRE.FindString(rest))
-			if i := strings.IndexAny(rest[from:], bound); i >= 0 {
-				v = rest[:from+i]
+		if certain {
+			v := strings.TrimRight(rest[:limit], " \t\r")
+			if literal || narrow {
+				tok, keep := narrowToken(key, v)
+				if keep {
+					continue
+				}
+				v = tok
 			}
-			if v, keep := narrowToken(key, strings.TrimRight(v, `\`)); !keep && maskable(v) {
+			if maskable(v) {
 				b.WriteString(x.Tag("secret", v))
 				line = rest[len(v):]
 			}
@@ -234,24 +250,103 @@ func (x Masker) walkKeyValues(line string, narrow bool) string {
 	return b.String() + line
 }
 
-// valueBound is the characters that end the unquoted value of the key matched at m, when the
-// value has an end of its own: a JSON scalar, a query parameter or a --flag=value. It is ""
-// for other text, where the value runs on to the end of the line (or word, in narrow mode).
-func valueBound(line string, m []int) string {
-	before := byte(0)
-	if m[2] > 0 {
-		before = line[m[2]-1]
+// jsonDoc is one line read as JSON, parsed only when a secret key asks.
+type jsonDoc struct {
+	line    string
+	parsed  bool
+	valid   bool
+	strings [][2]int // offsets of each string's opening and closing quote
+}
+
+func (d *jsonDoc) parse() {
+	d.parsed = true
+	// A tag from an earlier pass stands for a value.
+	t := strings.TrimSpace(anyTagRE.ReplaceAllString(d.line, "0"))
+	m := strings.TrimSuffix(t, ",")
+	// A whole document, or one line of one: an object member or an array element.
+	if d.valid = json.Valid([]byte(t)) || json.Valid([]byte("{"+m+"}")) || json.Valid([]byte("["+m+"]")); !d.valid {
+		return
 	}
-	rest := line[m[1]:]
-	switch {
-	case rest == "" || rest[0] == '{' || rest[0] == '[' && !leadingTagRE.MatchString(rest):
-		return ""
-	case before == '"' && line[m[3]] == '"':
-		return ",}] \t\r"
-	case line[m[3]:m[1]] == "=" && (before == '?' || before == '&' || line[m[2]] == '-'):
-		return "& \t\r\"'"
+	for i := 0; i < len(d.line); i++ {
+		if d.line[i] != '"' {
+			continue
+		}
+		end := closingQuote(d.line[i:])
+		if end < 0 {
+			break
+		}
+		d.strings = append(d.strings, [2]int{i, i + end})
+		i += end
 	}
-	return ""
+}
+
+// end is the length of the value that starts at offset at, when JSON makes it certain: the rest
+// of the string it is in, or a whole literal (number, true, null). literal tells the two apart.
+func (d *jsonDoc) end(at int) (n int, literal, ok bool) {
+	if !d.parsed {
+		d.parse()
+	}
+	if !d.valid || at >= len(d.line) {
+		return 0, false, false
+	}
+	i := sort.Search(len(d.strings), func(i int) bool { return d.strings[i][1] >= at })
+	if i < len(d.strings) && d.strings[i][0] < at {
+		return d.strings[i][1] - at, false, true
+	}
+	rest := d.line[at:]
+	tag := len(leadingTagRE.FindString(rest))
+	if tag == 0 && !strings.ContainsRune("-0123456789tfn", rune(rest[0])) {
+		return 0, false, false
+	}
+	if n = strings.IndexAny(rest[tag:], ",}] \t\r"); n < 0 {
+		return len(rest), true, true
+	}
+	return tag + n, true, true
+}
+
+// maskEscaped masks values in JSON held as text, where every quote is escaped: \"key\": \"value\".
+func (x Masker) maskEscaped(s string) string {
+	if !strings.Contains(s, `\"`) {
+		return s
+	}
+	var b strings.Builder
+	at := 0
+	for _, m := range escapedPairRE.FindAllStringSubmatchIndex(s, -1) {
+		from := m[1]
+		key, list := s[m[4]:m[5]], s[m[6]:m[7]] == ","
+		name := strings.TrimLeft(normKey(key), "_")
+		switch {
+		case from < at:
+			continue
+		case list && !(key[0] == '-' && secretFlagRE.MatchString(name)):
+			continue
+		case !list && !isSecretKey(key) && !headerNameRE.MatchString(key):
+			continue
+		}
+		// The value ends at the first quote escaped as deeply as the one that opened it; a
+		// quote inside the value is escaped more deeply. With none, it is the rest of the line.
+		depth, end := m[3]-m[2], len(s)
+		for i, n := from, 0; i < len(s) && s[i] != '\n'; i++ {
+			if s[i] == '"' && n == depth {
+				end = i - depth
+				break
+			}
+			end = i + 1
+			if s[i] == '\\' {
+				n++
+			} else {
+				n = 0
+			}
+		}
+		v := s[from:end]
+		if !maskable(v) || strings.HasPrefix(v, "$") || strings.HasPrefix(v, "<") {
+			continue
+		}
+		b.WriteString(s[at:from])
+		b.WriteString(x.Tag("secret", v))
+		at = end
+	}
+	return b.String() + s[at:]
 }
 
 // isSecretKey: password, api_token, clientSecret, secret-key, --password, AUTH, ...
@@ -300,8 +395,15 @@ var (
 	// cookieRE is a Cookie or Set-Cookie header, cookiePairRE one name=value of it.
 	cookieRE     = regexp.MustCompile(`(?i)\bcookie["']?[ \t]*:[ \t]*["']?`)
 	cookiePairRE = regexp.MustCompile(`^[A-Za-z0-9_.-]+=([^;\s"'\\]*)(?:;[ \t]*)?`)
-	// quietFlagRE is a flag about a secret-sounding thing that holds no secret.
-	quietFlagRE = regexp.MustCompile(`_(?:VERSION|LIMIT)$`)
+	// quietFlagRE is a flag about a secret-sounding thing, quiet when its value is a
+	// plainVersionRE number or version.
+	quietFlagRE    = regexp.MustCompile(`_(?:VERSION|LIMIT)$`)
+	plainVersionRE = regexp.MustCompile(`^["']?v?[0-9]+(?:\.[0-9]+)*["',;)\]}]*$`)
+	anyTagRE       = regexp.MustCompile(`\[[a-z0-9-]+:[0-9a-f]{6}\]`)
+	// escapedPairRE is \"name\": \" or \"--flag\", \" up to the value: 1 the backslashes of the
+	// opening quote, 2 the name, 3 the separator.
+	escapedPairRE = regexp.MustCompile(`(\\+)"([A-Za-z0-9_.-]+)\\+"[ \t]*([:,])[ \t]*\\+"(?:(?i:bearer|basic|token|apikey|bot) +)?`)
+	headerNameRE  = regexp.MustCompile(`(?i)^(?:(?:proxy-)?authorization|(?:set-)?cookie)$`)
 )
 
 // maskAuthHeaders masks the credential of an Authorization or X-Api-Key header, keeping the
