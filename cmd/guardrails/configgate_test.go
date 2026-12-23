@@ -223,13 +223,14 @@ func TestConfigGateRun(t *testing.T) {
 			t.Errorf("exit %d, want 2: a later SessionStart re-snapshotted the blocked file", code)
 		}
 	})
-	t.Run("new egress allow reports, applies and moves the snapshot", func(t *testing.T) {
+	t.Run("new egress allow warns with exit 0, applies and moves the snapshot", func(t *testing.T) {
 		home, settings, state := newEnv(t)
 		run(t, gateInput("SessionStart", "startup", "", home), state)
 		os.WriteFile(settings, curl, 0o644)
 		code, msg := run(t, gateInput("ConfigChange", "user_settings", settings, home), state)
-		if code != 1 || !strings.Contains(msg, "+ Bash(curl *)") {
-			t.Fatalf("exit %d %q, want 1 listing Bash(curl *)", code, msg)
+		// Exit 1 is not "warn only": the hooks.json entry has onFailure: block.
+		if code != 0 || !strings.Contains(msg, "+ Bash(curl *)") {
+			t.Fatalf("exit %d %q, want 0 listing Bash(curl *)", code, msg)
 		}
 		if code, msg := run(t, gateInput("ConfigChange", "user_settings", settings, home), state); code != 0 {
 			t.Errorf("same content again: exit %d %q, want 0", code, msg)
@@ -413,5 +414,63 @@ func TestConfigGateBadInputFailsClosed(t *testing.T) {
 	code, _, errOut := runHook(t, configGate, "not json")
 	if code != 2 || !strings.Contains(errOut, "config-gate") {
 		t.Errorf("exit %d stderr %q, want 2 from config-gate", code, errOut)
+	}
+}
+
+// ConfigChange shows the user nothing, whether it blocks or not, so the reasons reach them
+// through the next Stop receipt.
+func TestConfigGateQueuesReasonsForTheReceipt(t *testing.T) {
+	const token = "ghp_0123456789abcdef0123456789abcdef0123"
+	long := "Bash(curl " + strings.Repeat("x", 400) + " *)"
+	for _, tc := range []struct {
+		name     string
+		next     func(m map[string]any)
+		code     int
+		want     []string
+		mustLack []string
+	}{
+		{"warning", func(m map[string]any) { perms(m)["allow"] = []any{"Bash(curl *)"} }, 0,
+			[]string{"config-gate: ", "settings.json newly allows data to leave the machine", "+ Bash(curl *)"}, []string{"blocked"}},
+		{"block", func(m map[string]any) { delete(m, "hooks") }, 2,
+			[]string{"config-gate: blocked the change to ", "settings.json", "hook removed: PreToolUse [Bash] claude-tools pre-tool-use", "blocked 1 (config-gate)", "changed on disk"}, nil},
+		{"secrets are masked and long rules cut", func(m map[string]any) {
+			perms(m)["allow"] = []any{"Bash(curl -H " + token + " *)", long}
+		}, 0, []string{"[github-token:", "..."}, []string{token, long}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("HANDOFF_STATE_DIR", t.TempDir())
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("CLAUDE_CONFIG_DIR", "")
+			settings := filepath.Join(home, ".claude", "settings.json")
+			os.MkdirAll(filepath.Dir(settings), 0o755)
+			os.WriteFile(settings, []byte(baseSettings), 0o644)
+			state := filepath.Join(home, "state")
+			var stderr bytes.Buffer
+			configGateRun(gateInput("SessionStart", "startup", "", home), state, &stderr)
+			os.WriteFile(settings, edit(t, tc.next), 0o644)
+			if code := configGateRun(gateInput("ConfigChange", "user_settings", settings, home), state, &stderr); code != tc.code {
+				t.Fatalf("exit %d, want %d: %s", code, tc.code, stderr.String())
+			}
+			stop := `{"hook_event_name":"Stop","session_id":"s"}`
+			_, out, _ := runHook(t, receipt, stop)
+			var r map[string]string
+			if err := json.Unmarshal([]byte(out), &r); err != nil {
+				t.Fatalf("receipt: %q: %v", out, err)
+			}
+			for _, w := range tc.want {
+				if !strings.Contains(r["systemMessage"], w) {
+					t.Errorf("receipt %q lacks %q", r["systemMessage"], w)
+				}
+			}
+			for _, w := range tc.mustLack {
+				if strings.Contains(r["systemMessage"], w) {
+					t.Errorf("receipt %q holds %q", r["systemMessage"], w)
+				}
+			}
+			if _, out, _ := runHook(t, receipt, stop); out != "" {
+				t.Errorf("second Stop: want silence, got %q", out)
+			}
+		})
 	}
 }

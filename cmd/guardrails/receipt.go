@@ -7,12 +7,16 @@ package main
 // (checked on 2.1.312). Silent on quiet turns: a mask, ask or block always prints, nudges only
 // from 3 up, and fewer wait for the next receipt. Fails open: every path exits 0 with no decision, so a missing or unreadable ledger never
 // blocks Stop.
+//
+// It also prints what a hook queued with queueNotice: the reasons from config-gate, whose
+// own output Claude Code shows to nobody.
 
 import (
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 )
@@ -30,6 +34,9 @@ func receipt(args []string) int {
 	}
 	evs, commit := newGuardEvents(in.SessionID)
 	line := receiptLine(evs)
+	if notices := takeNotices(in.SessionID); notices != "" {
+		line = strings.TrimPrefix(line+"\n"+notices, "\n")
+	}
 	if line == "" {
 		return 0
 	}
@@ -80,4 +87,56 @@ func receiptLine(evs []guardEvent) string {
 		parts = append(parts, fmt.Sprintf("%s %d (%s)", k.label, total, strings.Join(detail, ", ")))
 	}
 	return strings.Join(parts, " · ")
+}
+
+const (
+	noticeLineMax = 400 // bytes; a rule or hook command can be any length
+	noticeMax     = 4000
+)
+
+// noticeFile holds text waiting for the session's next receipt. It is apart from the guard
+// ledger, which never holds a command, path or value.
+func noticeFile(session string) string { return filepath.Join(stateDir(), session+".notice") }
+
+// queueNotice saves text for the next receipt, with secrets masked and long lines cut. A
+// failed write is ignored, as in the ledger.
+func queueNotice(session, text string) {
+	if !safeSession.MatchString(session) || os.MkdirAll(stateDir(), 0o755) != nil {
+		return
+	}
+	// Mask before cutting: a cut token no longer looks like one.
+	lines := strings.Split(newRedactor(piiKey(), piiAllow()).maskSecrets(strings.TrimRight(text, "\n")), "\n")
+	for i, l := range lines {
+		if len(l) > noticeLineMax {
+			lines[i] = strings.ToValidUTF8(l[:noticeLineMax], "") + "..."
+		}
+	}
+	f, err := os.OpenFile(noticeFile(session), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return
+	}
+	fmt.Fprintln(f, strings.Join(lines, "\n"))
+	f.Close()
+}
+
+// takeNotices returns the queued text and removes it, "" when there is none. It renames
+// first, so a notice queued meanwhile starts a new file instead of being deleted unread.
+func takeNotices(session string) string {
+	if !safeSession.MatchString(session) {
+		return ""
+	}
+	taken := noticeFile(session) + ".taken"
+	if os.Rename(noticeFile(session), taken) != nil {
+		return ""
+	}
+	defer os.Remove(taken)
+	data, err := os.ReadFile(taken)
+	if err != nil {
+		return ""
+	}
+	text := strings.TrimRight(string(data), "\n")
+	if len(text) > noticeMax {
+		text = strings.ToValidUTF8(text[:noticeMax], "") + "..."
+	}
+	return text
 }

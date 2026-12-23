@@ -325,6 +325,7 @@ func TestCheckRTK(t *testing.T) {
 func TestDoctorHealthy(t *testing.T) {
 	f := newPluginFixture(t)
 	f.record(t, "binary bytes")
+	releasedAs(t, f.env(false).PluginRoot)
 	old := stampVersion
 	stampVersion = "v0.2.0"
 	defer func() { stampVersion = old }()

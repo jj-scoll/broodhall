@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -174,4 +175,91 @@ func TestReadDedupUUIDSessionClearedByCompaction(t *testing.T) {
 	if _, out, _ := runHook(t, readDedup, read); out != "" {
 		t.Errorf("nudge after compaction: %q", out)
 	}
+}
+
+// A compaction window set by /autocompact, a setting or a flag is invisible to gate, so the
+// miss is what gets reported: an automatic compaction below the threshold in a session gate
+// never fired in. The text waits for the receipt.
+func TestCompactGuardReportsACompactionBeforeTheGate(t *testing.T) {
+	payload := func(trigger, transcript, agent string) string {
+		b, _ := json.Marshal(map[string]any{"session_id": "s", "trigger": trigger, "transcript_path": transcript, "agent_id": agent})
+		return string(b)
+	}
+	told := func(t *testing.T) string {
+		t.Helper()
+		_, out, _ := runHook(t, receipt, `{"hook_event_name":"Stop","session_id":"s"}`)
+		return out
+	}
+	t.Run("says it once", func(t *testing.T) {
+		gateEnv(t)
+		tr := writeTranscript(t, usageLine(160_000))
+		if code, out, errOut := runHook(t, compactGuard, payload("auto", tr, "")); code != 0 || out != "" || errOut != "" {
+			t.Fatalf("auto compact: exit %d stdout %q stderr %q, want a silent 0", code, out, errOut)
+		}
+		out := told(t)
+		for _, want := range []string{"160000 tokens", "240000", "handoff_tokens"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("receipt %q lacks %q", out, want)
+			}
+		}
+		runHook(t, compactGuard, payload("auto", tr, ""))
+		if out := told(t); out != "" {
+			t.Errorf("second compaction: want silence, got %q", out)
+		}
+	})
+	quiet := []struct {
+		name, trigger, agent string
+		tokens               int
+		env                  string // HANDOFF_TOKENS
+	}{
+		{"manual", "manual", "", 160_000, ""},
+		{"a subagent compacting", "auto", "a1", 160_000, ""},
+		{"at or past the threshold: one long turn", "auto", "", 250_000, ""},
+		{"a lowered threshold already covers it", "auto", "", 160_000, "150000"},
+	}
+	for _, tt := range quiet {
+		t.Run(tt.name, func(t *testing.T) {
+			gateEnv(t)
+			t.Setenv("HANDOFF_TOKENS", tt.env)
+			runHook(t, compactGuard, payload(tt.trigger, writeTranscript(t, usageLine(tt.tokens)), tt.agent))
+			if out := told(t); out != "" {
+				t.Errorf("want silence, got %q", out)
+			}
+		})
+	}
+	t.Run("no transcript", func(t *testing.T) {
+		gateEnv(t)
+		runHook(t, compactGuard, payload("auto", filepath.Join(t.TempDir(), "none.jsonl"), ""))
+		if out := told(t); out != "" {
+			t.Errorf("want silence, got %q", out)
+		}
+	})
+	// An API error is written as a <synthetic> assistant entry whose usage is all zeros.
+	t.Run("zero usage entries are skipped", func(t *testing.T) {
+		gateEnv(t)
+		runHook(t, compactGuard, payload("auto", writeTranscript(t, usageLine(160_000), usageLine(0)), ""))
+		if out := told(t); !strings.Contains(out, "160000 tokens") {
+			t.Errorf("receipt %q, want the last real usage", out)
+		}
+	})
+	t.Run("only zero usage", func(t *testing.T) {
+		gateEnv(t)
+		runHook(t, compactGuard, payload("auto", writeTranscript(t, usageLine(0)), ""))
+		if out := told(t); out != "" {
+			t.Errorf("want silence, got %q", out)
+		}
+	})
+	// Gated once, compacted, and compacted again before the next gate: the gate works.
+	t.Run("gated earlier in the session", func(t *testing.T) {
+		gateEnv(t)
+		if _, out, _ := runHook(t, gate, stopPayload("s", writeTranscript(t, usageLine(250_000)), false)); out == "" {
+			t.Fatal("gate did not fire")
+		}
+		small := writeTranscript(t, usageLine(160_000))
+		runHook(t, compactGuard, payload("auto", small, ""))
+		runHook(t, compactGuard, payload("auto", small, ""))
+		if out := told(t); out != "" {
+			t.Errorf("want silence, got %q", out)
+		}
+	})
 }

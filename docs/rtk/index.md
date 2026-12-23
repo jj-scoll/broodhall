@@ -26,7 +26,8 @@ Requirements:
 - **For the rewrite itself, the guardrails [`rtk` option](../guardrails/options.md#rtk).**
   This plugin does not rewrite commands. Claude Code runs PreToolUse hooks in parallel and
   keeps the last rewrite, so a second rewrite hook would race the guardrails one. Do not also
-  install RTK's own Claude Code hook.
+  install RTK's own Claude Code hook. The option has a cost in auto mode: Claude Code can
+  refuse a command a hook rewrote ([details](../guardrails/options.md#rtk)).
 
 If `CLAUDE.md` already includes the text `rtk init` wrote (an `@RTK.md` line or an RTK
 section), remove it once this plugin is on, or Claude reads both.

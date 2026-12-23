@@ -33,6 +33,7 @@ asset=guardrails_${os}_$arch.tar.gz
 mkstub() {
 	cat >"$1" <<'EOF'
 #!/bin/sh
+[ "${1-}" = version ] && exit 0
 echo "$* root=${CLAUDE_PLUGIN_ROOT-}" >>"$STUB_MARK"
 cat >/dev/null
 case "$1" in

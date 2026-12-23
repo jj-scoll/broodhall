@@ -8,6 +8,7 @@ package main
 //	hooks reachable  every command in the plugin's hooks.json can start and names a real subcommand
 //	duplicate guards no settings.json hook runs a guard the plugin already runs
 //	rtk              a configured rtk hook points at a working rtk
+//	plugin files     hooks.json and run.sh are as released (same version only; see doctorfiles.go)
 //
 // The SessionStart launcher (`run.sh install`) runs `doctor -hook` once the binary is in place.
 // -hook prints only problems, as one JSON reply the user and Claude both see, and always
@@ -160,6 +161,10 @@ func doctor(w io.Writer, e doctorEnv) int {
 			report("FAIL", "version", p)
 		} else {
 			report("FAIL", "version "+versionString(buildVersion(bi, ok), rev, dirty), "")
+			// Only a release binary at the plugin's own version knows what the files should be.
+			if buildVersion(bi, ok) == pluginVer {
+				report("WARN", "plugin files", checkPluginFiles(e.PluginRoot))
+			}
 		}
 	}
 	if e.Exe != "" {

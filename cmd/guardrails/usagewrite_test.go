@@ -47,6 +47,10 @@ func TestWriteUsageCacheNoOrphanOnRenameError(t *testing.T) {
 // whichever read-modify-write finished last.
 func TestWriteUsageCacheConcurrentKeepsMax(t *testing.T) {
 	path, dir := usagePath(t)
+	// On a busy machine 40 writers can take longer than the real limit, past which a write goes
+	// ahead without the lock and may lose an update. This test is about the lock.
+	defer func(d time.Duration) { usageLockWait = d }(usageLockWait)
+	usageLockWait = time.Minute
 	const n = 40
 	for round := 0; round < 3; round++ {
 		os.RemoveAll(dir)

@@ -31,13 +31,17 @@ which keeps the session on its current settings, when the change does any of thi
 The gate judges the plugin options in any file it watches, including a user file that holds
 only `pluginConfigs` while a project or managed file enables the plugin.
 
-The reply lists each reason on stderr. Deleting a settings file is judged the same way, as a
-change to an empty file.
+Claude Code shows nothing when a `ConfigChange` hook blocks a change, so the setting only
+seems to be ignored until the next turn ends. The [receipt](receipt.md) then lists the file
+and each reason. Deleting a settings file is judged the same way, as a change to an empty
+file.
 
 ## What it reports
 
-When a change newly allows a way for data to leave the machine, the hook exits 1: you see
-the message, and the change applies. Rules that do this include `Bash` with no pattern,
+When a change newly allows a way for data to leave the machine, the change applies and the
+hook exits 0. The [receipt](receipt.md) at the end of the turn lists the file and the new
+rules. (It does not exit 1: the hook entry has `onFailure: "block"`, so any failure would
+block the change.) Rules that do this include `Bash` with no pattern,
 `WebFetch`, `Bash(curl *)`, `Bash(git push:*)`, `Bash(gh api *)`, `Bash(aws s3 cp:*)`,
 `Bash(ssh *)`, interpreters such as `python` and `node`, and MCP tools whose names say send,
 create, update or similar.
@@ -48,7 +52,7 @@ When a new session starts (not on resume, `/clear` or compaction) the hook saves
 of the user and project settings files, in
 `$XDG_STATE_HOME/guardrails/config-gate/` (`~/.local/state/...` when unset). Later changes
 are compared with the snapshot. A change that applies becomes the new snapshot; a blocked one
-does not. Claude Code stages some edits as `<file>.proposed-<id>` for review; those are
+does not, so the snapshot keeps matching what the session runs. Claude Code stages some edits as `<file>.proposed-<id>` for review; those are
 compared with their target and never written when blocked. A direct edit is already on disk
 when the hook runs, so a block keeps this session on its old settings but the next session
 loads the file.
@@ -68,6 +72,13 @@ parse.
   older session then compares its next change with that file.
 - Without a snapshot, such as the first change before any session start, the file is taken as
   it is.
+- With several sessions open, the change is reported to one of them, not to each.
+- A block because the file cannot be read, or the hook's input cannot be parsed, leaves no
+  receipt line.
+
+The receipt is a `Stop` hook, so a change you make while Claude is idle is reported when
+the next turn ends. The queued text has token shapes masked and long rules cut, and waits in
+`<session>.notice` in the guard state directory.
 
 ## Turning it off
 

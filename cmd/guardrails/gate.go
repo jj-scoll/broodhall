@@ -58,9 +58,15 @@ func touch(p string) error {
 	return os.Chtimes(p, now, now)
 }
 
+// handoffThreshold is the context size at which gate asks for a handoff.
+func handoffThreshold() int64 {
+	return envInt("HANDOFF_TOKENS", envInt("CLAUDE_CODE_AUTO_COMPACT_WINDOW", 300000)*4/5)
+}
+
 // lastContextTokens returns the context size of the latest assistant entry with usage, from
 // the last 4MB of the transcript only (transcripts reach tens of MB). Lines that do not
-// parse (the one cut at the start of the window, a partly written last one) are skipped.
+// parse (the one cut at the start of the window, a partly written last one) are skipped, as are
+// entries whose usage is all zeros (an API error is written as one).
 func lastContextTokens(path string) (int64, bool) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -90,7 +96,9 @@ func lastContextTokens(path string) (int64, bool) {
 			continue
 		}
 		u := e.Message.Usage
-		tokens, found = u.Input+u.CacheRead+u.CacheCreate, true
+		if n := u.Input + u.CacheRead + u.CacheCreate; n > 0 {
+			tokens, found = n, true
+		}
 	}
 	return tokens, found
 }
@@ -107,8 +115,7 @@ func gate(args []string) int {
 	if exists(mark) {
 		return 0
 	}
-	window := envInt("CLAUDE_CODE_AUTO_COMPACT_WINDOW", 300000)
-	threshold := envInt("HANDOFF_TOKENS", window*4/5)
+	threshold := handoffThreshold()
 	tokens, found := lastContextTokens(in.TranscriptPath)
 	if !found || tokens < threshold {
 		return 0

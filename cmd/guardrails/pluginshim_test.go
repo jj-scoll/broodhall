@@ -22,8 +22,9 @@ import (
 
 const pluginDir = "../../plugins/guardrails"
 
-// fakeTool stands in for the guardrails binary: it prints its args, the env the shim sets, and stdin.
-const fakeTool = "#!/bin/sh\necho \"args=$*\"\necho \"off=$CLAUDE_TOOLS_OFF\"\necho \"allow=$CLAUDE_TOOLS_PII_ALLOW\"\necho \"state=$HANDOFF_STATE_DIR\"\necho \"stdin=$(cat)\"\nexit 3\n"
+// fakeTool stands in for the guardrails binary: it prints its args, the env the shim sets, and stdin. The
+// launcher runs `version` once before it installs a binary.
+const fakeTool = "#!/bin/sh\n[ \"$1\" = version ] && exit 0\necho \"args=$*\"\necho \"off=$CLAUDE_TOOLS_OFF\"\necho \"allow=$CLAUDE_TOOLS_PII_ALLOW\"\necho \"state=$HANDOFF_STATE_DIR\"\necho \"stdin=$(cat)\"\nexit 3\n"
 
 type pluginManifest struct {
 	Version    string `json:"version"`

@@ -22,10 +22,10 @@ import (
 // Behaviour that is known to be wrong today. Each test fails when its behaviour changes in
 // either direction, so the flag is flipped in the same change that changes the behaviour.
 const (
-	// configWarnBlocks: config-gate means a widened allow rule as a warning (exit 1), but
-	// Claude Code blocks the change, because the hook has onFailure "block". Set false once
-	// the warning lets the change apply.
-	configWarnBlocks = true
+	// configWarnBlocks: config-gate means a widened allow rule as a warning. It exits 0 for
+	// one, because the hook has onFailure "block" and Claude Code would block the change on
+	// any other code.
+	configWarnBlocks = false
 )
 
 // TestHarness runs the CLI against the stand-in with no plugin at all. If it fails, nothing

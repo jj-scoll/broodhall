@@ -4,11 +4,12 @@ Twelve plugin options, two files under `~/.config/guardrails/`, and two environm
 that are not plugin options and have a section here (`HANDOFF_AUTOCLEAR` and
 `GUARDRAILS_BIN`). The older `claude-tools` names still work; see [Older names](#older-names).
 
-Four more variables that are not plugin options are covered elsewhere or here:
+Five more variables that are not plugin options are covered elsewhere or here:
 `HANDOFF_STATE_DIR` in [Handoff gate](handoff-gate.md#state), `GUARDRAILS_WRITER_CONFIG_DIR` (the
 account handoffs are written as) in [Write handoff](write-handoff.md#login-model-and-cost),
 `GUARDRAILS_INSTALL_WAIT` in
-[Updating](../guide/updating.md#between-the-update-and-the-download), and
+[Updating](../guide/updating.md#between-the-update-and-the-download), `GUARDRAILS_TRIAL_WAIT`,
+the seconds a downloaded binary has to answer `version` before the install fails (default 60), and
 `GUARDRAILS_RELEASE_URL`, which sets where the launcher downloads releases from, for a mirror; it
 defaults to this repository's GitHub releases.
 
@@ -228,6 +229,11 @@ If the option is on and rtk cannot be found, the guards run as usual, the comman
 rewritten, and the hook prints one note on stderr per session. It never blocks. A rtk
 that fails, or runs for more than 5 seconds, is treated the same way, without a note.
 rtk's own deny (exit code 2) is passed through as a block.
+
+**The cost in auto mode.** The rewrite changes a command after Claude wrote it. Claude Code
+can then refuse the call because it was changed after auto mode reviewed it, and can refuse
+other calls made in the same reply with it (seen on Claude Code 2.1.355). Sending the call
+again on its own usually goes through. If that happens often, turn the option off.
 
 Outside the plugin, set `GUARDRAILS_RTK=1`.
 

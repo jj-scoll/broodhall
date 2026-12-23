@@ -44,11 +44,15 @@ if [ -z "$data" ]; then
 		;;
 	esac
 fi
+# usable <file>: an executable file with something in it. A power loss just after an install
+# can leave the binary empty, and sh runs an empty file and exits 0: every guard off without a
+# word. All three tests are shell builtins, so they start no process.
+usable() { [ -f "$1" ] && [ -s "$1" ] && [ -x "$1" ]; }
 # Main can advertise a version whose release predates the rename until the next release ships:
 # the launcher before the rename installed that version's binary as claude-tools, so use it.
 pick_dest() {
 	dest=$data/bin/$ver/guardrails
-	[ -x "$dest" ] || [ ! -x "${dest%/*}/claude-tools" ] || dest=${dest%/*}/claude-tools
+	usable "$dest" || ! usable "${dest%/*}/claude-tools" || dest=${dest%/*}/claude-tools
 	curbin=${GUARDRAILS_BIN:-${CLAUDE_TOOLS_BIN:-$dest}}
 }
 pick_dest
@@ -139,14 +143,59 @@ take_lock() {
 }
 recent_failure() { [ -n "$(find "$stamp" -mmin -5 2>/dev/null)" ]; }
 
-# say_fail prints the SessionStart notice for a failed install; the install never stops the session.
+# newest_installed prints the highest-numbered x.y.z version's binary, other than this
+# version's, that is usable. Prerelease-style directory names are skipped.
+newest_installed() {
+	for d in "$data"/bin/[0-9]*.[0-9]*.[0-9]*; do
+		v=${d##*/}
+		[ "$v" = "$ver" ] && continue
+		case $v in *[!0-9.]*) continue ;; esac
+		for n in guardrails claude-tools; do
+			if usable "$d/$n"; then
+				printf '%s %s\n' "$v" "$d/$n"
+				break
+			fi
+		done
+	done | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1 | cut -d' ' -f2-
+}
+
+# say_fail prints the SessionStart notice for a failed install; the install never stops the
+# session. With an older version installed the guards run that one (see below), so it says so.
 say_fail() {
-	if [ -n "$fail_open" ]; then
-		effect="so its guards are off this session (fail_open is set)"
+	older=
+	[ -n "${GUARDRAILS_BIN:-${CLAUDE_TOOLS_BIN-}}" ] || older=$(newest_installed)
+	if [ -n "$older" ]; then
+		v=${older%/*}
+		effect="still guarding with ${v##*/}; the other guardrails hooks are off until it installs"
+	elif [ -n "$fail_open" ]; then
+		effect="so its guards are off until it installs (fail_open is set)"
 	else
-		effect="so tool calls are blocked until it installs (set the fail_open option to allow them unguarded)"
+		effect="so guarded tool calls are blocked until it installs (set the fail_open option to allow them unguarded)"
 	fi
-	printf '{"systemMessage":"guardrails: could not install guardrails %s (%s), %s. It retries at the next session start."}\n' "$ver" "$1" "$effect"
+	printf '{"systemMessage":"guardrails: could not install guardrails %s (%s), %s. It tries again at the next session start, or at a guarded tool call after 5 minutes."}\n' "$ver" "$1" "$effect"
+}
+
+# trial <binary>: runs `<binary> version` and kills it after $trial_s seconds (macOS has no
+# timeout command): without that, one that hangs keeps the installer alive, and each lock
+# takeover adds another. The watchdog takes its sleep with it when the trial ends first: with
+# SIGKILL, as a TERM sent before the sleep has exec'd can be lost.
+trial_s=${GUARDRAILS_TRIAL_WAIT:-60}
+trial() {
+	"$1" version >/dev/null 2>&1 </dev/null &
+	child=$!
+	(
+		exec >/dev/null 2>&1 </dev/null
+		trap 'kill -9 $!; exit 0' TERM
+		sleep "$trial_s" &
+		wait $!
+		kill -9 "$child"
+	) &
+	dog=$!
+	wait "$child" 2>/dev/null
+	rc=$?
+	kill "$dog" 2>/dev/null
+	wait "$dog" 2>/dev/null
+	return "$rc"
 }
 
 # install_bin downloads, verifies and unpacks this version's binary. It runs in a subshell (the
@@ -184,6 +233,11 @@ install_bin() (
 	fi
 	mkdir -p "$data/bin" && tmp=$(mktemp -d "$data/bin/.download.XXXXXX") || fail "cannot write $data"
 	trap 'rm -rf "$tmp"' EXIT
+	# A data dir that cannot run programs (mounted noexec) would take the download and then
+	# never use it, so find that out first.
+	printf '#!/bin/sh\n' >"$tmp/probe" || fail "cannot write $data"
+	{ chmod +x "$tmp/probe" && "$tmp/probe"; } 2>/dev/null ||
+		fail "cannot run programs in $data/bin; is it mounted noexec?"
 	# A release made before the rename has only claude-tools_<os>_<arch>.tar.gz (see pick_dest).
 	{ curl -fsSL --max-time 60 -o "$tmp/$asset" "$base/v$ver/$asset" || {
 		asset=claude-tools_${os}_$arch.tar.gz member=claude-tools
@@ -197,7 +251,11 @@ install_bin() (
 	line=$(grep "  $asset\$" "${sums:-$tmp/checksums.txt}")
 	[ -n "$line" ] || fail "no checksum for $asset in $from"
 	(cd "$tmp" && printf '%s\n' "$line" | $sum -c - >/dev/null 2>&1) || fail "checksum mismatch against $from"
-	tar -xzf "$tmp/$asset" -C "$tmp" "$member" || fail "unpack failed"
+	tar -xozf "$tmp/$asset" -C "$tmp" "$member" || fail "unpack failed"
+	# Run it once before it becomes the binary the guards use. An empty one, or one that
+	# cannot start, then leaves the version already installed guarding.
+	{ [ -s "$tmp/$member" ] && trial "$tmp/$member"; } ||
+		fail "the new binary does not run here"
 	# What doctor compares the binary with later: the unpacked file's hash, taken after the
 	# archive passed the release checksum. It is written before the binary moves into place, so
 	# a binary that exists always has its record.
@@ -245,13 +303,13 @@ install-locked) # the detached child of start_install, which took the lock
 	echo $$ >"$lock/pid" 2>/dev/null
 	# Another install can land between the guard's binary check and its lock: check again.
 	pick_dest
-	[ -x "$curbin" ] || install_bin
+	usable "$curbin" || install_bin
 	rm -rf "$lock"
 	exit 0
 	;;
 install)
 	doctor() { "$curbin" doctor -hook || true; exit 0; }
-	[ -x "$curbin" ] && doctor
+	usable "$curbin" && doctor
 	# Checked before the lock, which would otherwise report an unwritable dir as a running install.
 	{ mkdir -p "$data/bin" && [ -w "$data/bin" ]; } 2>/dev/null || { say_fail "cannot write $data"; exit 0; }
 	if ! take_lock; then # another installer is running: wait for it instead of racing it
@@ -261,35 +319,19 @@ install)
 			n=$((n - 1))
 		done
 		pick_dest
-		[ -x "$curbin" ] && doctor
+		usable "$curbin" && doctor
 		take_lock || { say_fail "another install is running"; exit 0; }
 	fi
 	echo $$ >"$lock/pid" 2>/dev/null
 	trap 'rm -rf "$lock"' EXIT
 	# Another installer can finish between the check above and this lock: check again.
 	pick_dest
-	[ -x "$curbin" ] && doctor
+	usable "$curbin" && doctor
 	install_bin || exit 0
 	pick_dest
 	doctor
 	;;
 esac
-
-# newest_installed prints the highest-numbered x.y.z version's binary, other than this
-# version's, that is executable. Prerelease-style directory names are skipped.
-newest_installed() {
-	for d in "$data"/bin/[0-9]*.[0-9]*.[0-9]*; do
-		v=${d##*/}
-		[ "$v" = "$ver" ] && continue
-		case $v in *[!0-9.]*) continue ;; esac
-		for n in guardrails claude-tools; do
-			if [ -f "$d/$n" ] && [ -x "$d/$n" ]; then
-				printf '%s %s\n' "$v" "$d/$n"
-				break
-			fi
-		done
-	done | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1 | cut -d' ' -f2-
-}
 
 guard=
 case ${1-} in pre-tool-use | read-dedup | large-read-guard | config-gate) guard=1 ;; esac
@@ -298,7 +340,7 @@ bin=$curbin
 state=failed # installing: an install is running and may land; failed: none is; unwritable: none can
 # Only guards fall back: a release can add a hook subcommand the older binary rejects with
 # exit 2, which at Stop would keep Claude from ending its turn.
-if [ -n "$guard" ] && [ ! -x "$bin" ] && [ -z "${GUARDRAILS_BIN:-${CLAUDE_TOOLS_BIN-}}" ]; then
+if [ -n "$guard" ] && ! usable "$bin" && [ -z "${GUARDRAILS_BIN:-${CLAUDE_TOOLS_BIN-}}" ]; then
 	older=$(newest_installed)
 	if [ -n "$older" ]; then
 		bin=$older
@@ -308,7 +350,7 @@ if [ -n "$guard" ] && [ ! -x "$bin" ] && [ -z "${GUARDRAILS_BIN:-${CLAUDE_TOOLS_
 	fi
 fi
 
-if [ ! -x "$bin" ]; then
+if ! usable "$bin"; then
 	if [ -z "$guard" ] || [ -n "$fail_open" ]; then
 		cat >/dev/null
 		exit 0
@@ -318,7 +360,7 @@ if [ ! -x "$bin" ]; then
 		trap 'exit 143' HUP INT TERM
 		cat >"$input"
 		wait_install
-		if [ -x "$curbin" ]; then
+		if usable "$curbin"; then
 			"$curbin" "$@" <"$input"
 			rc=$?
 			rm -f "$input"

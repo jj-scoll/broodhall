@@ -102,6 +102,15 @@ mkdir -p "$(data guardrails-broodhall)/bin/0.3.0"
 out=$(sh "$run_sh" state); rc=$?
 eq "a version dir without a binary is not a binary" "$out|$rc" "|1"
 
+# A newer file that is empty (a power loss after an install) is not a binary.
+fresh zero
+mkstub "$(data guardrails-broodhall)/bin/1.6.0/guardrails"
+touch -d '-1 hour' "$(data guardrails-broodhall)/bin/1.6.0/guardrails"
+mkdir -p "$(data guardrails-broodhall)/bin/1.7.0"
+: >"$(data guardrails-broodhall)/bin/1.7.0/guardrails"
+chmod +x "$(data guardrails-broodhall)/bin/1.7.0/guardrails"
+eq "an empty newer binary is skipped" "$(sh "$run_sh" autoclear --claim s1)" "args=autoclear --claim s1 state=$(data guardrails-broodhall)"
+
 fresh unknown
 mkstub "$(data guardrails-broodhall)/bin/1.6.0/guardrails"
 out=$(sh "$run_sh" rm -rf /); rc=$?

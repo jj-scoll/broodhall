@@ -923,6 +923,9 @@ func resetsIn(resetsAt string, now int64) string {
 	return fmt.Sprintf("%dm", m)
 }
 
+// usageLockWait is how long a statusline waits for another session's write.
+var usageLockWait = time.Second
+
 // writeUsageCache keeps the usage file a desktop widget reads (-usage-cache). Each session
 // reports the limits as of its own last reply, so an idle one repeats older, lower numbers:
 // within a window keep the highest, and never go back to an earlier window. Written to a
@@ -944,7 +947,7 @@ func writeUsageCache(f, ctx, five, fiveReset, week, weekReset string) {
 	// best-effort write still happens, as before.
 	if lk, err := os.OpenFile(f+".lock", os.O_CREATE|os.O_RDWR, 0o644); err == nil {
 		defer lk.Close()
-		if lockWithin(lk, time.Second) {
+		if lockWithin(lk, usageLockWait) {
 			sweepUsageOrphans(lk, f)
 		}
 	}
