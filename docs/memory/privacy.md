@@ -88,8 +88,9 @@ Some rules are narrower:
   letters and digits.
 - `..._PAT` and `..._BOT` variables need 16 or more characters with both letters and digits.
 - Text inside JSON is read up to eight levels of JSON inside JSON. Only JSON's own escapes are
-  undone, not those of a shell or a programming language. In JSON that was cut off, a value that
-  starts with `{` can stay readable.
+  undone, not those of a shell or a programming language, so a quoted value inside a `printf`
+  argument or a line of source code can stay readable.
+- A value that starts with `{` can stay readable, in plain text too.
 - A flag ending in `-version` or `-limit` is left alone only when its value is a plain number
   or version.
 
