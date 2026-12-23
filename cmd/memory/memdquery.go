@@ -1,5 +1,6 @@
 // Parts of this file are adapted from claude-mem (https://github.com/thedotmack/claude-mem):
-// the type icons, the tools' output text and layout, dE, fE and memdHC.
+// the search, timeline and get tools: what they return and their limits.
+// Their output text, layout and helper code were rewritten.
 // From src/services/worker/SearchManager.ts and FormattingService.ts,
 // src/servers/mcp-text-format.ts, plugin/modes/code.json.
 // SPDX-FileCopyrightText: Copyright 2026 Alex Newman

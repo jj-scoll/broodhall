@@ -1,5 +1,5 @@
 // Parts of this file are adapted from claude-mem (https://github.com/thedotmack/claude-mem):
-// the MCP tool descriptions and input schemas.
+// the MCP tool names, arguments and input schemas. The descriptions were rewritten.
 // From src/servers/mcp-server.ts.
 // SPDX-FileCopyrightText: Copyright 2026 Alex Newman
 // SPDX-License-Identifier: MIT AND Apache-2.0

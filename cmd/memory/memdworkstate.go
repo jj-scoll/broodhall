@@ -1,5 +1,6 @@
 // Parts of this file are adapted from claude-mem (https://github.com/thedotmack/claude-mem):
-// the replay of entries, the list lines, wsAgo, wsTruncate and the input checks.
+// the work-state data model and how its entries are replayed.
+// The code and the text of the lists were rewritten.
 // The facts and user-facts lists are broodhall's own.
 // From src/services/context/sections/WorkStateRenderer.ts,
 // src/shared/observer-health.ts, src/services/worker/http/routes/WorkStateRoutes.ts.

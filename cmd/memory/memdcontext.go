@@ -1,5 +1,5 @@
 // Parts of this file are adapted from claude-mem (https://github.com/thedotmack/claude-mem):
-// the base work-state rules, the "Still open" list and the context header, legend, rows and summary.
+// what the session start context holds. Its text and layout were rewritten.
 // The facts sections, the handoff block and the size limits are broodhall's own.
 // From src/services/context/formatters/AgentFormatter.ts,
 // src/services/context/sections/WorkStateRenderer.ts.

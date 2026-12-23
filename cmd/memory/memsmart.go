@@ -1,5 +1,5 @@
 // Parts of this file are adapted from claude-mem (https://github.com/thedotmack/claude-mem):
-// the symbol icons and the smart_search output.
+// what the smart_search tool returns. Its output text and layout were rewritten.
 // From src/services/smart-file-read/search.ts and parser.ts.
 // SPDX-FileCopyrightText: Copyright 2026 Alex Newman
 // SPDX-License-Identifier: MIT AND Apache-2.0
