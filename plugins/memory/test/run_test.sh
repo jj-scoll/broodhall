@@ -193,7 +193,8 @@ done
 : >"$tmp/t2c/ran"
 old_path=$PATH
 PATH=$tmp/t2c/shim:$PATH
-hook t2c lookup
+# With no runtime dir (macOS) every mode first makes a private one, so this case brings its own.
+XDG_RUNTIME_DIR=$tmp/t2c hook t2c lookup
 PATH=$old_path
 # The stub itself runs cat once.
 got=$(tr '\n' ' ' <"$tmp/t2c/ran")
