@@ -1,11 +1,15 @@
+---
+description: "A Claude Code mod that warns as the context grows, blocks prompts past a limit and runs /clear after a handoff."
+---
+
 # Context guard
 
 <span class="badge badge-note">NOTE</span> as the context grows, <span class="badge badge-block">BLOCK</span> new prompts past a limit, and run the `/clear` that ends the [handoff chain](../guardrails/handoff-gate.md#the-chain).
 
 !!! why "Why it exists"
     The guardrails hooks can ask for a handoff and have it written, but a hook cannot run
-    `/clear`. A Claude Code hooks module can: it can read the context size, empty the prompt
-    box and submit a prompt in the new session. context-guard is that module.
+    `/clear`. A Claude Code [mod](https://code.claude.com/docs/en/plugins/mods/overview) can: it can read the context size,
+    empty the prompt box and submit a prompt in the new session. context-guard is that mod.
 
 ## Install
 
@@ -23,9 +27,9 @@ directly with `claude plugin install guardrails@broodhall`.
 
 Requirements:
 
-- **Claude Code 2.1.317 or newer.** Hooks modules are an early-access plugin kind (the
-  declarations Claude Code writes say the surface may change between releases). This plugin
-  was tested on 2.1.317 and no older version was tried.
+- **Claude Code 2.1.317 or newer.** [Mods](https://code.claude.com/docs/en/plugins/mods/overview) run inside
+  Claude Code, and what they can call may change between releases. This plugin was tested on
+  2.1.317 and no older version was tried.
 - **The guardrails plugin**, which Claude Code installs for you as a dependency, at a version whose binary has the `autoclear` subcommand. Without
   it context-guard cannot find the handoff state, so it skips the clear. The warn and block
   levels still work.

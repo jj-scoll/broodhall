@@ -39,7 +39,7 @@ flowchart TD
     DEC{{"BLOCK · ASK · MASK · NOTE"}}
     OUT(["to Claude Code<br/>exit 2 + reason<br/>permissionDecision: ask<br/>updatedInput<br/>additionalContext"])
     RTK["rtk hook claude<br/>opt-in rewrite"]
-    CTX["context-guard<br/>hooks module"]
+    CTX["context-guard<br/>mod"]
 
     CC --> EV
     EV --> RUN
@@ -59,7 +59,7 @@ flowchart TD
 | Launcher | `plugins/<name>/scripts/run.sh` | POSIX `sh`. Downloads the release binary for this plugin version, checks its sha256 against the `checksums.txt` that the release commit pins in the plugin directory (so replacing the release's files is not enough to change it), and runs it on the hook's stdin. It never runs a binary that failed the check. |
 | guardrails | `cmd/guardrails` | One static Go binary (`CGO_ENABLED=0`). `main.go` maps each subcommand name to a function; each hook calls one subcommand. |
 | memory | `cmd/memory` | A Go binary built with cgo for DuckDB. `memory serve` is a background daemon that tails session transcripts and writes notes to a local DuckDB database; `memory mcp` serves search tools to Claude over MCP. |
-| context-guard | `plugins/context-guard/hooks/context-guard.mjs` | A Claude Code hooks module, not a command hook. It runs the `/clear` that guardrails' `autoclear` arms, and warns or blocks as the context grows. |
+| context-guard | `plugins/context-guard/hooks/context-guard.mjs` | A Claude Code [mod](https://code.claude.com/docs/en/plugins/mods/overview), not a command hook. It runs the `/clear` that guardrails' `autoclear` arms, and warns or blocks as the context grows. |
 | rtk | external, [jj-scoll/rtk](https://github.com/jj-scoll/rtk) | Condenses command output. With the guardrails `rtk` option on, `pre-tool-use` runs `rtk hook claude` itself, after its own guards. |
 
 ## A tool call through guardrails

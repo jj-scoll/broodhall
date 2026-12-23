@@ -1,3 +1,7 @@
+---
+description: "How Claude Code reads command output condensed by rtk, and how to turn on the command rewrite."
+---
+
 # RTK
 
 <span class="badge badge-note">NOTE</span> at session start: Claude learns how rtk-condensed command output reads, and you learn when the rtk on `PATH` cannot condense it.

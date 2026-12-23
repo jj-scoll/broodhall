@@ -1,3 +1,7 @@
+---
+description: "What the memory plugin stores, what it sends to Anthropic to write notes, and what it masks or never keeps."
+---
+
 # Privacy and redaction
 
 ## Do transcripts leave the machine?
@@ -5,7 +9,10 @@
 Yes, in one place. To write each note, the daemon runs `claude -p` as a child process, with
 `--model claude-haiku-5-5`, and passes the tool call on its standard input. That is the same
 `claude` command you use, on your `PATH`, signed in as you. The request goes to Anthropic
-like any other Claude request, and the usage counts against your account.
+like any other Claude request, and the usage counts against your account. With several accounts
+on one machine, every note is written through the account that started the daemon, so tool calls
+from one account can go through another; [Several accounts](options.md#several-accounts) shows how
+to fix which one.
 
 The same command writes the session summaries, and for those it sends your prompts and the
 titles of the session's notes (see [What is sent](#what-is-sent)).

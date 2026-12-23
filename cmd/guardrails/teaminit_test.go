@@ -192,3 +192,42 @@ func TestTeamInitUserSettingsPathFollowsConfigDir(t *testing.T) {
 		t.Errorf("with CLAUDE_CONFIG_DIR unset the note should name ~/.claude/settings.json:\n%s", errw)
 	}
 }
+
+// Repository settings enable a plugin but do not install it, so the note must give each teammate the
+// commands to run (https://code.claude.com/docs/en/plugins/org#require-plugins-per-repository).
+func TestTeamInitPrintsInstallCommands(t *testing.T) {
+	installLines := func(errw string) (got []string) {
+		for _, l := range strings.Split(errw, "\n") {
+			if l = strings.TrimSpace(l); strings.HasPrefix(l, "claude plugin install ") {
+				got = append(got, l)
+			}
+		}
+		return got
+	}
+	for _, c := range []struct {
+		args []string
+		want []string
+	}{
+		{nil, []string{"context-guard", "guardrails", "memory"}},
+		{[]string{"-plugins", "rtk,guardrails"}, []string{"guardrails", "rtk"}},
+	} {
+		_, errw, code := runTeamInit(t, c.args...)
+		if code != 0 {
+			t.Fatalf("%v: exit %d: %s", c.args, code, errw)
+		}
+		var want []string
+		for _, p := range c.want {
+			want = append(want, "claude plugin install "+p+"@broodhall --scope project")
+		}
+		if got := installLines(errw); strings.Join(got, "\n") != strings.Join(want, "\n") {
+			t.Errorf("%v: install commands\n got %q\nwant %q\nnote:\n%s", c.args, got, want, errw)
+		}
+		if !strings.Contains(errw, "does not install") {
+			t.Errorf("%v: the note does not say that the file alone installs nothing:\n%s", c.args, errw)
+		}
+	}
+	// Managed settings do install the plugins, so nobody has a command to run.
+	if _, errw, _ := runTeamInit(t, "-managed", "-plugins", "guardrails,rtk"); len(installLines(errw)) != 0 {
+		t.Errorf("-managed prints install commands:\n%s", errw)
+	}
+}

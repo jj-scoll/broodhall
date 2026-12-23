@@ -4,7 +4,8 @@ For security reviewers and engineers deciding whether to trust the guardrails pl
 This document maps each guard to the threat it answers in the
 [OWASP Top 10 for LLM Applications 2025](https://genai.owasp.org/llm-top-10/) and
 [MITRE ATLAS](https://github.com/mitre-atlas/atlas-data) (data release 2026.10), and names the
-test that proves each claim. The memory, context-guard and rtk plugins are out of scope.
+test that proves each claim. The memory, context-guard and rtk plugins are out of scope; memory
+has [its own threat model](docs/memory/threat-model.md).
 
 Every row is checked by a test. `go test ./cmd/guardrails -run TestThreat -v` runs:
 
@@ -78,7 +79,7 @@ with secrets or personal values masked in what the agent sees), NOTE (the call r
 | LLM01:2025 Prompt Injection | Partial | T01, T04, T05, T07, T11 | Limits what an injection can do; does not detect injected text. |
 | LLM02:2025 Sensitive Information Disclosure | Covered | T06, T07, T08, T09, T16 | Residual risks R04, R05. |
 | LLM03:2025 Supply Chain | Partial | T15 | Covers this plugin's own binary. Packages, plugins and MCP servers the agent installs are vetted only for the `curl \| sh` pattern (T04). |
-| LLM04:2025 Data and Model Poisoning | Not covered | | guardrails trains nothing and keeps no knowledge store. The memory plugin's stored notes are a poisoning surface (AML.T0080.000 AI Agent Context Poisoning: Memory) and need their own model. |
+| LLM04:2025 Data and Model Poisoning | Not covered | | guardrails trains nothing and keeps no knowledge store. The memory plugin's stored notes are a poisoning surface (AML.T0080.000 AI Agent Context Poisoning: Memory), covered in the [memory threat model](docs/memory/threat-model.md). |
 | LLM05:2025 Improper Output Handling | Covered for shell execution | T09, T11 | Commands are model output passed to a shell. Every Bash guard parses them before they run. |
 | LLM06:2025 Excessive Agency | Covered | T01 to T05, T12 to T14 | The plugin's main purpose. |
 | LLM07:2025 System Prompt Leakage | Not covered | | The plugin puts nothing secret in the prompt (AML.T0069.002 System Prompt is out of scope). |

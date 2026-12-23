@@ -11,6 +11,7 @@ package main
 //
 //	extraKnownMarketplaces  https://code.claude.com/docs/en/settings-reference#extraknownmarketplaces
 //	enabledPlugins          https://code.claude.com/docs/en/settings-reference#enabledplugins
+//	who has to install      https://code.claude.com/docs/en/plugins/org#require-plugins-per-repository
 //	pluginConfigs           https://code.claude.com/docs/en/settings-reference#pluginconfigs (user or managed only)
 //	managed-settings paths  https://code.claude.com/docs/en/managed-settings#deploy-a-managed-settings-file
 
@@ -19,9 +20,11 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -110,12 +113,12 @@ func teamInit(out, errw io.Writer, args []string) int {
 		if cfg := os.Getenv("CLAUDE_CONFIG_DIR"); cfg != "" {
 			user = filepath.Join(cfg, "settings.json")
 		}
-		fmt.Fprint(errw, "Merge this into .claude/settings.json and commit it. Each teammate accepts the folder trust prompt once,\n"+
-			"then Claude Code registers the marketplace and installs the plugins that live in this repository. For your own machine, merge it into "+user+".\n")
-	}
-	if enabled["rtk@"+broodhallMarketplace] != nil {
-		fmt.Fprint(errw, "rtk comes from another repository, and Claude Code does not install such a plugin from settings alone.\n"+
-			"Each person runs once: claude plugin install rtk@broodhall\n")
+		fmt.Fprint(errw, "Merge this into .claude/settings.json and commit it. The file enables the plugins but does not install them.\n"+
+			"Each teammate starts Claude Code here once, accepts the folder trust prompt, then runs in a shell from this repository:\n")
+		for _, id := range slices.Sorted(maps.Keys(enabled)) {
+			fmt.Fprintf(errw, "  claude plugin install %s --scope project\n", id)
+		}
+		fmt.Fprint(errw, "Until then the plugins do not run for them. For your own machine, merge the block into "+user+" instead.\n")
 	}
 	return 0
 }

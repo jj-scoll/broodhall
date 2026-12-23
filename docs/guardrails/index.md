@@ -1,3 +1,7 @@
+---
+description: "Claude Code hooks that block destructive shell commands, ask before risky git, settings and network calls, and mask secrets and personal data."
+---
+
 # Guardrails
 
 Every guard answers a tool call in one of four ways. The [Why](../guide/why.md) page shows a

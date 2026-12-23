@@ -1,10 +1,12 @@
 site_name: broodhall
+site_description: Claude Code plugins that guard risky tool calls, remember past sessions in a local database, and manage context size.
 site_url: https://jj-scoll.github.io/broodhall/
 repo_url: https://github.com/jj-scoll/broodhall
 site_author: jj-scoll
 
 theme:
   name: material
+  custom_dir: overrides
   features:
     - navigation.tabs
     - navigation.sections
@@ -40,8 +42,10 @@ nav:
   - Guide:
       - Home: index.md
       - Why: guide/why.md
+      - How it compares: guide/compare.md
       - Install: guide/install.md
       - First session: guide/first-session.md
+      - Where the plugins run: guide/where-it-runs.md
       - Roll out to a team: guide/team.md
       - Updating: guide/updating.md
       - Uninstall: guide/uninstall.md
@@ -76,6 +80,7 @@ nav:
       - Privacy and redaction: memory/privacy.md
       - Options: memory/options.md
       - UI and Quack: memory/ui-and-quack.md
+      - Threat model: memory/threat-model.md
   - RTK:
       - Overview: rtk/index.md
   - Reference:

@@ -12,6 +12,12 @@ This guard is **on by default**, like every family. See [Turning it off](#turnin
     file, an editor, a subagent), so this guard checks at the boundary instead: the commit, the push or
     the pull request.
 
+!!! tip "Turn it off at the source first"
+    Claude Code has a setting for this. `"attribution": {"sessionUrl": false}` in your
+    `settings.json` stops it adding the link to commits from cloud and Remote Control sessions
+    ([settings reference](https://code.claude.com/docs/en/settings-reference#attribution-sessionurl)).
+    This guard is the check behind it, for a link that arrives any other way.
+
 ## What it catches
 
 A session link is a `claude.ai/code` URL whose `session_` ID is 4 or more letters and digits.

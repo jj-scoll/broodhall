@@ -1,3 +1,7 @@
+---
+description: "A Claude Code plugin that keeps notes on past sessions in a local DuckDB database and gives Claude search tools over them."
+---
+
 # Memory
 
 memory gives Claude Code a memory that lasts between sessions. A small local daemon reads

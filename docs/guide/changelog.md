@@ -37,7 +37,7 @@ guardrails, memory and context-guard share one version; see
 
 ## 1.12.8
 
-- memory: search hits, `read_session` headers, timeline entries and session summaries in the start-of-session context now show the year ("Mar 2, 2026, 9:10 AM"), so Claude no longer guesses the year of an older session. On the LoCoMo benchmark this raised accuracy on date questions from 64% to 76%.
+- memory: search hits, `read_session` headers, timeline entries and session summaries in the start-of-session context now show the year ("Mar 2, 2026, 9:10 AM"), so Claude no longer guesses the year of an older session. On the date questions of the LoCoMo benchmark this raised accuracy from 64% to 76%. That is the one question type this change targets, on chat transcripts and not coding sessions. It is not a measure of memory's recall overall, which we have not published.
 
 ## 1.12.7
 

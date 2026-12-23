@@ -7,7 +7,7 @@ A Claude Code marketplace with four plugins.
 | Plugin | What it does | Needs | After install |
 | --- | --- | --- | --- |
 | guardrails | Blocks destructive shell commands, asks before destructive git and settings edits, masks Bash reads of secret files, blocks the Read tool on them and asks before writes to them, blocks oversized whole-file Reads, and notes re-reads and retry loops. | Linux or macOS on amd64 or arm64; `curl`, `tar`, and `sha256sum` or `shasum`. | Every guard family on. |
-| memory | Keeps notes of your sessions in a local database and gives Claude search tools over them. | As guardrails, plus glibc 2.35 or newer and `xz` on Linux, and `claude` on `PATH`, signed in. | Records from the first session once the download lands. Context from the second. |
+| memory | Notes each tool call in a local database and gives Claude search tools over the notes. **It sends your tool calls and prompts to Anthropic to write the notes; [read this first](#before-you-install-memory).** | As guardrails, plus glibc 2.35 or newer and `xz` on Linux, and `claude` on `PATH`, signed in. | Records from the first session once the download lands. Context from the second. |
 | context-guard | Runs the `/clear` at the end of the guardrails handoff chain, warns as the context grows, and blocks prompts past a limit. | guardrails (installed with it) and Claude Code 2.1.317 or newer. | On: warns at 180000 tokens, blocks at 260000. |
 | rtk | Tells Claude how [rtk](https://github.com/jj-scoll/rtk)-condensed command output reads. | rtk from the jj-scoll fork on `PATH`. | The session-start note is on. The command rewrite is off until you turn on the guardrails `rtk` option. |
 
@@ -22,11 +22,11 @@ settings file instead.
 ## Quick start
 
 1. Add the marketplace: `claude plugin marketplace add jj-scoll/broodhall`
-2. Enable the plugins: `claude plugin install guardrails@broodhall`, and any of `memory`,
-   `context-guard` and `rtk` the same way.
-3. Start a new session and run `/guardrails:setup`. It lets you pick a profile and enter your
-   email domains, shows what it will write, runs `guardrails doctor`, and offers a harmless
-   demo of a block. It is safe to run again.
+2. Install the plugins: `claude plugin install guardrails@broodhall`, and any of `memory`
+   ([read this first](#before-you-install-memory)), `context-guard` and `rtk` the same way.
+3. Start a new session and run `/guardrails:setup`. It offers a harmless demo of a block, lets you
+   pick a profile and enter your email domains, shows what it will write, and runs
+   `guardrails doctor`. It is safe to run again.
 
 The command is `/guardrails:setup`, not `/broodhall:setup`: a plugin's commands take the
 plugin's name, and broodhall is the marketplace.
@@ -46,6 +46,24 @@ claude plugin install rtk@broodhall
 
 Install only the ones you want. Start a new session afterwards.
 
+### Before you install memory
+
+- **It sends your work to Anthropic.** For each tool call it runs `claude -p` in the
+  background and sends the tool's name, input and output, and for session summaries your prompts.
+  Known secret shapes are masked first. Personal data is not.
+- **That counts against your usage.** It is about one Haiku call for each tool call, on your own
+  Claude account.
+- **All your accounts share one database.** It reads every `~/.claude*` account directory you have,
+  so work from one account can be found from another. The notes are written through the account whose
+  session started it, unless you
+  [choose one](https://jj-scoll.github.io/broodhall/memory/options/#several-accounts).
+- **It stops by itself about ten minutes after you disable or uninstall it.** To stop it at once,
+  run `pkill -f 'memory serve'`. Your data stays in `~/.local/share/memory/` until you delete it. See
+  [Uninstall](https://jj-scoll.github.io/broodhall/guide/uninstall/).
+
+[Privacy and redaction](https://jj-scoll.github.io/broodhall/memory/privacy/) has the details, and
+how to send less.
+
 The install of guardrails and context-guard says that some `userConfig` options are not set
 yet. That is expected: the defaults apply until you change them.
 
@@ -54,8 +72,14 @@ in a terminal and start a new session.
 
 Documentation: https://jj-scoll.github.io/broodhall/
 
+[How it compares](https://jj-scoll.github.io/broodhall/guide/compare/) with Claude Code's own
+permission rules, auto mode, sandbox and auto memory, and with other plugins.
+
 Threat model: [THREAT_MODEL.md](THREAT_MODEL.md) maps each guard to the OWASP Top 10 for LLM
-Applications and MITRE ATLAS, with an attack test for every threat.
+Applications and MITRE ATLAS, with an attack test for every threat. memory has
+[its own](docs/memory/threat-model.md).
+
+Found a bypass or a leak? [SECURITY.md](SECURITY.md) says how to report it privately.
 
 ## Architecture
 
@@ -97,7 +121,7 @@ flowchart TD
     DEC{{"BLOCK · ASK · MASK · NOTE"}}
     OUT(["to Claude Code<br/>exit 2 + reason<br/>permissionDecision: ask<br/>updatedInput<br/>additionalContext"])
     RTK["rtk hook claude<br/>opt-in rewrite"]
-    CTX["context-guard<br/>hooks module"]
+    CTX["context-guard<br/>mod"]
 
     CC --> EV
     EV --> RUN
@@ -113,9 +137,8 @@ More on each piece: [Architecture](https://jj-scoll.github.io/broodhall/referenc
 
 ## Tests
 
-`go test ./...` covered 85.1% of statements when this was written (guardrails 88.9%, memory
-82.1%), over 33,080 lines of Go and 26,003 lines of Go tests. The badge above has the current
-figure: it is re-measured on every docs deploy from `main`. Beyond unit tests there are:
+The coverage badge above is the share of Go statements that `go test ./...` runs, measured again on
+every docs deploy from `main`. Beyond unit tests there are:
 
 - hook end-to-end tests that feed Claude Code's JSON to a hook on stdin and check its exit
   code, stdout and stderr;
@@ -131,8 +154,8 @@ MEMORY_EXT_DIR=/path/to/ext go test ./... -coverprofile=cover.out
 bash plugins/guardrails/test/run_test.sh                    # launcher suites, as CI runs them
 ```
 
-See [Tests and coverage](https://jj-scoll.github.io/broodhall/reference/testing/) for the
-per-package numbers and every suite CI runs.
+See [Tests and coverage](https://jj-scoll.github.io/broodhall/reference/testing/) for every
+suite CI runs and how to get the per-package numbers.
 
 ## License
 

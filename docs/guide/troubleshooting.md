@@ -32,9 +32,9 @@ when you run `sh "<plugin dir>/scripts/run.sh" install`. The reasons:
 | `curl not found` | Install `curl`. |
 | `cannot write <dir>` | The plugin data directory is not writable. |
 | `download of <file> failed` | `curl` could not fetch the tarball within 60 seconds (or, for a plugin with no `checksums.txt` of its own, the release's within 30), or the platform has no release asset. |
-| `the plugin's checksums.txt is not for version <version>` | The `checksums.txt` in the plugin directory names another version than `plugin.json`. Nothing was downloaded. Update the plugin; if it persists, the release is broken: report it. |
+| `the plugin's checksums.txt is not for version <version>` | The `checksums.txt` in the plugin directory names another version than `plugin.json`. Nothing was downloaded. Update the plugin; if it persists, the release is broken: [open an issue](https://github.com/jj-scoll/broodhall/issues). |
 | `no checksum for <file> in the plugin's checksums.txt` | The `checksums.txt` in the plugin directory has no line for the tarball. It was not installed. |
-| `checksum mismatch against the plugin's checksums.txt` | The tarball in the release is not the one the release commit recorded. It was not installed. Do not work around it: report it. |
+| `checksum mismatch against the plugin's checksums.txt` | The tarball in the release is not the one the release commit recorded. It was not installed. Do not work around it: [report it privately](https://github.com/jj-scoll/broodhall/blob/main/SECURITY.md). |
 | `no checksum for <file> in the release's checksums.txt`, `checksum mismatch against the release's checksums.txt` | The same two, for a plugin with no `checksums.txt` of its own, which checks against the release's copy. See [How a download is checked](install.md#how-a-download-is-checked). |
 | `cannot run programs in <dir>/bin; is it mounted noexec?` | A test script written there did not run, so nothing was downloaded. |
 | `the new binary does not run here` | The downloaded binary is empty, or `guardrails version` failed with it or did not answer within 60 seconds. It was not installed. Report it, with your OS and CPU. |
@@ -74,7 +74,7 @@ first at `memory.log` in the plugin data directory, where the launcher writes it
 | `download of <file> failed` | `curl` could not fetch the archive (10 minute limit) or, for a plugin with no `checksums.txt` of its own, the release's (30 seconds). |
 | `the plugin's checksums.txt is not for version <version>` | The `checksums.txt` in the plugin directory names another version than `plugin.json`. Nothing was downloaded. |
 | `the plugin's checksums.txt has no entry for <file>` | The `checksums.txt` in the plugin directory has no line for the archive. It was not installed. |
-| `checksum mismatch for <file> against the plugin's checksums.txt` | The archive in the release is not the one the release commit recorded. It was not installed and is never run. Report it. |
+| `checksum mismatch for <file> against the plugin's checksums.txt` | The archive in the release is not the one the release commit recorded. It was not installed and is never run. [Report it privately](https://github.com/jj-scoll/broodhall/blob/main/SECURITY.md). |
 | `the release's checksums.txt has no entry for <file>`, `checksum mismatch for <file> against the release's checksums.txt` | The same two, for a plugin with no `checksums.txt` of its own. See [How a download is checked](install.md#how-a-download-is-checked). |
 | `cannot run programs in <dir>/bin (is it mounted noexec?)` | A test script written there did not run, so nothing was downloaded. |
 | `the new binary does not run here` | The downloaded binary is empty, or `memory version` failed with it or did not answer within 60 seconds. It was not installed. Report it, with your OS and CPU. |

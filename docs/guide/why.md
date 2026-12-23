@@ -1,17 +1,30 @@
+---
+title: "Why use broodhall with Claude Code"
+description: "What the broodhall plugins add to Claude Code permission rules, auto mode and the sandbox, and what they do not do."
+---
+
 # Why
 
-Claude Code's permission system works per tool. Allow `Bash` once and it covers `ls` and
-`rm -rf ~` alike; deny it and the session stops being useful. There is no setting that says
-"Bash is fine, except for these commands".
+Claude Code already has permission rules. You can allow `Bash` and still stop some commands: a
+deny rule such as `Bash(git push --force *)` blocks what it matches, in every permission mode. If
+a few rules like that cover what worries you, you do not need this plugin.
 
-guardrails fills that gap. It is a set of hooks that read each tool call before it runs and
-answer in one of four ways.
+Rules have two limits that matter here. They match the command as Claude usually writes it, so
+the same action spelled another way can pass. The Claude Code documentation says that such a rule
+"isn't a security boundary around the program", and names a hook as the way to inspect the full
+command text ([what a Bash rule doesn't match](https://code.claude.com/docs/en/permissions)).
+And a rule can only allow, ask or deny: it cannot let a command run and hide the secret in its
+output.
+
+guardrails is that hook, already written. It reads each tool call before it runs, resolves the
+common ways to spell a dangerous command, and answers in one of four ways.
+[How it compares](compare.md) sets it beside Claude Code's own protections and other plugins.
 
 !!! why "Why it exists"
-    Permission is all or nothing per tool. The commands that cost the most when they go
-    wrong, such as a recursive delete of a home directory or a force-push, are a tiny
-    fraction of what Bash is used for. A refusal or a prompt on only those commands costs
-    less than approving everything or approving nothing.
+    The commands that cost the most when they go wrong, such as a recursive delete of a home
+    directory or a force-push, are a tiny fraction of what Bash is used for. A refusal or a prompt
+    on only those commands costs less than approving everything or approving nothing, and nobody
+    should have to write and test the list from scratch.
 
 ## What it says back
 

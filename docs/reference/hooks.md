@@ -13,14 +13,14 @@ the third column. A dash means the field is absent from the entry.
 | `Stop` | — | `gate` | — |
 | `Stop` | — | `autoclear` | — |
 | `Stop` | — | `receipt` | — |
-| `PreToolUse` | <code>Bash&#124;Edit&#124;Write&#124;MultiEdit&#124;NotebookEdit&#124;mcp__.*</code> | `pre-tool-use` | `block` |
+| `PreToolUse` | <code>Bash&#124;Edit&#124;Write&#124;MultiEdit&#124;NotebookEdit&#124;WebFetch&#124;WebSearch&#124;mcp__.*</code> | `pre-tool-use` | `block` |
 | `PreToolUse` | `Read` | `read-dedup` | `block` |
 | `PreToolUse` | `Read` | `large-read-guard` | `block` |
 | `PostToolUse` | `Bash` | `retry-breaker` | — |
 | `PostToolUse` | <code>Write&#124;Edit&#124;MultiEdit&#124;NotebookEdit</code> | `record-edit` | — |
-| `PostToolUse` | <code>Bash&#124;Edit&#124;Write&#124;MultiEdit&#124;NotebookEdit&#124;mcp__.*</code> | `ask-outcome` | — |
+| `PostToolUse` | <code>Bash&#124;Edit&#124;Write&#124;MultiEdit&#124;NotebookEdit&#124;WebFetch&#124;WebSearch&#124;mcp__.*</code> | `ask-outcome` | — |
 | `PostToolUseFailure` | `Bash` | `retry-breaker` | — |
-| `PostToolUseFailure` | <code>Bash&#124;Edit&#124;Write&#124;MultiEdit&#124;NotebookEdit&#124;mcp__.*</code> | `ask-outcome` | — |
+| `PostToolUseFailure` | <code>Bash&#124;Edit&#124;Write&#124;MultiEdit&#124;NotebookEdit&#124;WebFetch&#124;WebSearch&#124;mcp__.*</code> | `ask-outcome` | — |
 | `PreCompact` | — | `compact-guard` | — |
 
 The entries with `onFailure: block` fail closed when the binary crashes or hangs. Those same
@@ -38,8 +38,9 @@ takes a snapshot; `session-env` does nothing unless the
 
 ## context-guard
 
-The context-guard plugin registers no command hooks. Its `hooks/hooks.json` lists a hooks
-module instead:
+The context-guard plugin registers no command hooks. It is a
+[mod](https://code.claude.com/docs/en/plugins/mods/overview), and its `hooks/hooks.json` names
+the hooks module that Claude Code loads:
 
 ```json
 { "modules": ["./context-guard.mjs"] }
