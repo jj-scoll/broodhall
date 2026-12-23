@@ -73,12 +73,21 @@ a pattern that skips matching Bash commands, in [Options](options.md).
 Redaction runs when a transcript line is read, before anything is stored, and again before
 the payload is built. It replaces secret-shaped strings, such as API keys and tokens, the
 password in a URL (`postgres://user:password@host`), and the value after a secret-looking
-key, such as `password=...` or `token: ...`, with a tag. It also masks the credential of an
-`Authorization` or `X-Api-Key` header, keeping the scheme word, and the value of a
-secret-named flag such as `--api-key` in a JSON `args` array. It masks `--token value` on a
-command line, `Cookie` values and `..._PAT` or `..._BOT` variables when the value has both
-letters and digits. The same input always gets the same
-tag, and masking twice changes nothing more.
+key, such as `password=...` or `token: ...`, with a tag. The same input always gets the same
+tag. A value that follows `--password=` or a query parameter is masked past `&`, quotes and,
+for command output, spaces, unless a closing quote or JSON shows where it ends. So more than
+the secret can be masked. JSON held as text (`\"password\": \"...\"`) is masked too.
+
+Some rules are narrower:
+
+- The credential of an `Authorization` or `X-Api-Key` header is masked, keeping the scheme
+  word, when it is a whole quoted string after a scheme word, or has 8 or more characters with
+  a digit.
+- `--token value` on a command line and `Cookie` values need 8 or more characters with both
+  letters and digits.
+- `..._PAT` and `..._BOT` variables need 16 or more characters with both letters and digits.
+- A flag ending in `-version` or `-limit` is left alone only when its value is a plain number
+  or version.
 
 The masker is the one [guardrails](../guardrails/secret-files.md) uses, with the same rules,
 including those taken from gitleaks. Rows stored by an earlier version were masked with fewer
@@ -91,7 +100,8 @@ content first, then what is left is masked.
 `work_state_write` takes keys and values apart, so it masks them together: under a
 secret-looking key the whole value is one tag, numbers included. Under `auth`, `api`, `key`
 or `token`, a value of three words or more is read as text and masked like any other. Key
-and list names are masked too when they hold a secret. A short ordinary value under such a
+and list names are masked too when they hold a secret pattern, or a `key=value` whose value
+looks like a secret. Names such as `api:v2` or `sort_key` stay as written. A short ordinary value under such a
 key (`{"auth": "done"}`) is masked as well.
 
 ## What is never kept
