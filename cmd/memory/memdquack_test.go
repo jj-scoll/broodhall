@@ -291,4 +291,8 @@ func TestMemdQuackRestartAfterClientConnection(t *testing.T) {
 		t.Fatalf("restart on the same port: %v", err)
 	}
 	t.Cleanup(func() { db.Exec("SELECT * FROM quack_stop('" + memdQuackURI + "')") })
+	// Before that last stop: a quack_stop right after a restart that a client was attached across
+	// sometimes leaves the port listening with nothing answering, and closing the client then
+	// hangs. The daemon serves and stops once per process, so it never does this.
+	client.Close()
 }

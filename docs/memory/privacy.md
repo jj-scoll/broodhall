@@ -94,9 +94,12 @@ Some rules are narrower:
 - `--token value` on a command line and `Cookie` values need 8 or more characters with both
   letters and digits.
 - `..._PAT` and `..._BOT` variables need 16 or more characters with both letters and digits.
-- Text inside JSON is read up to eight levels of JSON inside JSON. Only JSON's own escapes are
-  undone, not those of a shell or a programming language, so a quoted value inside a `printf`
-  argument or a line of source code can stay readable.
+- Text inside JSON is read up to eight levels of JSON inside JSON. JSON's escapes are undone, and
+  of those of shells and programming languages `\'`, `\xHH` and a single quote inside a
+  single-quoted shell word (`'\''`). A value behind any other escape can stay readable.
+- In source code, the value in `x["NAME"] = "value"`, `setenv("NAME", "value")` and
+  `getenv("NAME", "default")` is masked when the name ends in a word for a credential, such as
+  `_PASSWORD`, `_TOKEN`, `_SECRET` or `_API_KEY`, and the value is not a path or a variable.
 - A value that starts with `{` can stay readable, in plain text too.
 - A flag ending in `-version` or `-limit` is left alone only when its value is a plain number
   or version.

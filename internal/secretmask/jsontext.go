@@ -80,14 +80,24 @@ func (t jsonText) strings() (in jsonText) {
 	return in
 }
 
-// unescape is the JSON escape that s starts with and its length, or a length of 1 for a byte
-// that starts none.
+// unescape is the escape that s starts with and its length, or a length of 1 for a byte that
+// starts none: the escapes of JSON, and of shells and programming languages \', \xHH and the two
+// ways to write a single quote inside a single-quoted shell word. Valid JSON has none of these
+// outside an escape of its own.
 func unescape(s string) (r rune, n int) {
+	if n := shellQuote(s); n > 0 {
+		return '\'', n
+	}
 	if len(s) < 2 || s[0] != '\\' {
 		return 0, 1
 	}
-	if i := strings.IndexByte(`nrtbf"\/`, s[1]); i >= 0 {
-		return rune("\n\r\t\b\f\"\\/"[i]), 2
+	if i := strings.IndexByte(`nrtbf"\/'`, s[1]); i >= 0 {
+		return rune("\n\r\t\b\f\"\\/'"[i]), 2
+	}
+	if s[1] == 'x' && len(s) >= 4 {
+		if v, err := strconv.ParseUint(s[2:4], 16, 8); err == nil {
+			return rune(v), 4
+		}
 	}
 	if s[1] == 'u' && len(s) >= 6 {
 		if v, err := strconv.ParseUint(s[2:6], 16, 16); err == nil {
@@ -95,6 +105,17 @@ func unescape(s string) (r rune, n int) {
 		}
 	}
 	return 0, 1
+}
+
+// shellQuote is the length of the single quote that s starts with when it is written the way a
+// single-quoted shell word needs (see the two forms below), or 0.
+func shellQuote(s string) int {
+	for _, q := range []string{`'\''`, `'"'"'`} {
+		if strings.HasPrefix(s, q) {
+			return len(q)
+		}
+	}
+	return 0
 }
 
 // back is spans of t.text as spans of the original, one for each string that a span touches.
