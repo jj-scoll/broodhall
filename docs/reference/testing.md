@@ -63,6 +63,27 @@ go test ./cmd/guardrails -run TestThreat -v
 plugin launcher suites on Linux and macOS, and the context-guard and release-script suites on
 Linux; see [`ci.yml`](https://github.com/jj-scoll/broodhall/blob/main/.github/workflows/ci.yml).
 
+## The contract test
+
+`test/contract` checks what the guards rely on Claude Code to do. The real `claude` CLI, with
+this checkout's plugins, talks to a stand-in Messages API on loopback that plays scripted tool
+calls, and the test asserts on what comes back to the "model". It needs no tokens or login, and
+takes a minute or two. Its build tag keeps it out of `go test ./...`.
+
+```sh
+go test -tags contract -count=1 -v ./test/contract/
+
+# against another CLI than the claude on PATH
+CLAUDE_BIN=/path/to/claude go test -tags contract -count=1 -v ./test/contract/
+```
+
+A failure starting with `HARNESS:` means the test could not run; one starting with `CONTRACT:`
+means Claude Code or a plugin did not behave as expected. Each run gets a throwaway home and
+config directory. memory runs with a stand-in binary, so no daemon starts. Known gaps are
+pinned as flags in `contract_test.go`, which fail the test when the behaviour changes. The
+[contract workflow](https://github.com/jj-scoll/broodhall/blob/main/.github/workflows/contract.yml)
+runs it on each pull request at the minimum Claude Code version, and weekly on the latest too.
+
 ## How the badge is made
 
 The pages workflow's build job runs the coverage step before it builds the site. The step
