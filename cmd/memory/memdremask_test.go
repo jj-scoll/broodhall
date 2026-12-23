@@ -148,6 +148,8 @@ func TestMemdRemaskRemovesDamagedValues(t *testing.T) {
 		UNION ALL SELECT concat_ws(' ', 'sequence', sequence_name, start_value, increment_by) FROM duckdb_sequences()
 		ORDER BY 1`
 	schema := queryAll(t, dir, schemaQ)
+	const rawQ = `SELECT count(*)::VARCHAR FROM rx_docs`
+	raw := queryAll(t, dir, rawQ)
 
 	code, out := runRemask("--yes")
 	if code != 0 {
@@ -175,6 +177,9 @@ func TestMemdRemaskRemovesDamagedValues(t *testing.T) {
 	}
 	if got := queryAll(t, dir, schemaQ); !slices.Equal(got, schema) {
 		t.Errorf("schema changed:\n%v\n%v", schema, got)
+	}
+	if got := queryAll(t, dir, rawQ); raw[0] == "0" || got[0] != raw[0] {
+		t.Errorf("raw search index holds %s texts, want %s", got[0], raw[0])
 	}
 	// Rows with nothing to mask are as they were, and ids go on from where they were.
 	if got := queryAll(t, dir, `SELECT text FROM prompts WHERE prompt_number = 2`); got[0] != "the harmless plan" {
@@ -247,7 +252,7 @@ func TestMemdRemaskKeepsJSONValid(t *testing.T) {
 		mustExec(t, db, `INSERT INTO tool_uses (session_id, tool_use_id, input, output) VALUES ('s1','t1', ?, ?)`, input, input)
 	})
 	code, out := runRemask("--yes")
-	if code != 0 || !strings.Contains(out, "1 value(s) left as they were") {
+	if code != 0 || !strings.Contains(out, "1 value(s) not masked in full") {
 		t.Fatalf("remask %d:\n%s", code, out)
 	}
 	if got := queryAll(t, dir, `SELECT input FROM tool_uses`); got[0] != input {
@@ -470,6 +475,19 @@ func TestMemdRemaskRefuses(t *testing.T) {
 		"backups cannot be made": func(t *testing.T, dir string) {
 			os.WriteFile(filepath.Join(dir, "backups"), nil, 0o600)
 		},
+		"a database that is a symlink": func(t *testing.T, dir string) {
+			live, target := filepath.Join(dir, "memory.duckdb"), filepath.Join(t.TempDir(), "real.duckdb")
+			if err := errors.Join(os.Rename(live, target), os.Symlink(target, live)); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"a daemon holds the lock": func(t *testing.T, dir string) {
+			release, err := lockMaintenance(dir, syscall.LOCK_SH)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(release)
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := seedDamaged(t)
@@ -510,6 +528,65 @@ func TestMemdRemaskFailsAtEachStep(t *testing.T) {
 				t.Errorf("work directory left: %v", err)
 			}
 		})
+	}
+}
+
+// Once the new file has its name the database is no longer "unchanged", even if the rename
+// could not be synced.
+func TestMemdRemaskReportsASwapThatDidNotSync(t *testing.T) {
+	dir := seedDamaged(t)
+	id := databaseID(dir)
+	memdForgetStep = func(s string) error {
+		if s == "sync" {
+			return errors.New("boom at sync")
+		}
+		return nil
+	}
+	defer func() { memdForgetStep = func(string) error { return nil } }()
+	code, out := runRemask("--yes")
+	copies := beforeCopies(dir)
+	if databaseID(dir) == id || len(copies) != 1 {
+		t.Fatalf("test is blind: not swapped, copies %v", copies)
+	}
+	if code == 0 || !strings.Contains(out, "boom at sync") || strings.Contains(out, "unchanged") || !strings.Contains(out, copies[0]) {
+		t.Errorf("remask %d:\n%s", code, out)
+	}
+}
+
+// A JSON text that has to be masked string by string is masked in full, so it is not reported
+// as left alone and a second run has nothing to do.
+func TestMemdRemaskOnceIsEnough(t *testing.T) {
+	seedDamaged(t)
+	if code, out := runRemask("--yes"); code != 0 || strings.Contains(out, "value(s)") {
+		t.Fatalf("remask %d:\n%s", code, out)
+	}
+	if code, out := runRemask(); code != 0 || !strings.Contains(out, "would change nothing") {
+		t.Errorf("second run %d:\n%s", code, out)
+	}
+}
+
+// The printed command deletes every copy, the ones of earlier runs too.
+func TestMemdRemaskPrintsHowToDeleteEveryCopy(t *testing.T) {
+	dir := seedDamaged(t)
+	if code, out := runRemask("--yes"); code != 0 {
+		t.Fatalf("remask:\n%s", out)
+	}
+	db, err := openMemdDB(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, glued := damagedTexts()
+	mustExec(t, db, `INSERT INTO prompts (session_id, text) VALUES ('s2', ?)`, glued)
+	db.Close()
+	code, out := runRemask("--yes")
+	if code != 0 || len(beforeCopies(dir)) != 2 {
+		t.Fatalf("second remask %d, copies %v:\n%s", code, beforeCopies(dir), out)
+	}
+	_, rm, _ := strings.Cut(out, "\n  rm ")
+	rm, _, _ = strings.Cut(rm, "\n")
+	exec.Command("sh", "-c", "rm -f "+rm).Run()
+	if left := beforeCopies(dir); len(left) != 0 {
+		t.Errorf("rm %s leaves %v", rm, left)
 	}
 }
 

@@ -345,14 +345,16 @@ rm ~/.local/share/memory/backups/memory-before-remask-*.duckdb ~/.local/share/me
 
 The daemon writes a new notes backup, from the masked database, within a day. Until you delete
 the old database, [forget](#forgetting) says the text is not gone and names the file. To go
-back to it, stop the daemon and copy it over `memory.duckdb`. `restore` masks what it reads
-from a backup, so a backup made earlier does not bring the old text back.
+back to it, stop the daemon, delete `memory.duckdb.wal` if there is one (it belongs to the new
+database) and copy the old database over `memory.duckdb`. `restore` masks what it reads from a
+backup, so a backup made earlier does not bring the old text back.
 
 Masking finds known shapes of secrets, not every secret, so a second run may still change a
 few rows. Not masked again: where something was recorded (branch, directory, file path), the
 daemon log, waiting compaction captures, file copies under `deliverables/`, and Claude Code's own
-transcripts. A value in a JSON field that cannot be masked without breaking the JSON is left, and
-the run says how many; [forget](#forgetting) removes such a record.
+transcripts. A value in a JSON field that cannot be masked in full without breaking the JSON is
+masked as far as it can be, and the run says how many there are; [forget](#forgetting) removes
+such a record. A `memory.duckdb` that is a symlink is refused.
 
 It asks for free space of twice the database's size, plus 64 MB; keeping the old database
 takes none while it runs. Measured on synthetic data on one 16-thread machine, so treat it as

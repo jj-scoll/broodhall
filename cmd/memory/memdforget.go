@@ -1091,6 +1091,9 @@ func swapDatabase(dir, next string) error {
 	if err := os.Rename(next, live); err != nil {
 		return err
 	}
+	if err := memdForgetStep("sync"); err != nil {
+		return err
+	}
 	return syncPath(dir)
 }
 

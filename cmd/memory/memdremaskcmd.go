@@ -99,7 +99,7 @@ func memRemaskTo(args []string, out, errOut io.Writer) int {
 	}
 	defer db.Close()
 	p, kept, err := applyRemask(ctx, db, dir)
-	if err != nil {
+	if err != nil && kept == "" {
 		return fail(fmt.Errorf("the database is unchanged: %w", err))
 	}
 	if p.empty() {
@@ -110,15 +110,28 @@ func memRemaskTo(args []string, out, errOut io.Writer) int {
 	printRemaskCounts(out, p)
 	printRemaskLeft(out, p)
 	fmt.Fprintf(out, "The old database is kept as %s\n", kept)
-	fmt.Fprintf(out, "It still holds the old text, and so do the %s backups beside it. Once memory works as you expect, delete them:\n  rm %s %s/%s*%s\n",
-		backupPrefix+"*", shellQuote(kept), shellQuote(filepath.Join(dir, backupDirName)), backupPrefix, backupSuffix)
+	backups := shellQuote(filepath.Join(dir, backupDirName))
+	fmt.Fprintf(out, "It still holds the old text, and so do the %s backups and the copies of earlier runs beside it. Once memory works as you expect, delete them:\n  rm %s/%s*.duckdb %s/%s*%s\n",
+		backupPrefix+"*", backups, remaskBackupPrefix, backups, backupPrefix, backupSuffix)
 	fmt.Fprintln(out, "Masking finds known shapes of secrets, not every secret, and a second run may still change a few rows.")
+	if err != nil {
+		return fail(fmt.Errorf("the new database is in place, but the disk did not confirm it: %w", err))
+	}
 	return 0
 }
 
 // linkable finds out whether the old database can be kept as a second name, before the
 // daemon is stopped for it.
 func linkable(dir string) error {
+	live := filepath.Join(dir, "memory.duckdb")
+	fi, err := os.Lstat(live)
+	if err != nil {
+		return err
+	}
+	// The swap would replace the link, and leave the old text where it points.
+	if fi.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("%s is a symlink; put the database itself there first", live)
+	}
 	backups := filepath.Join(dir, backupDirName)
 	if err := os.MkdirAll(backups, 0o700); err != nil {
 		return err
@@ -150,7 +163,7 @@ func printRemaskCounts(out io.Writer, p *remaskPlan) {
 // printRemaskLeft says what stays unmasked or out of step.
 func printRemaskLeft(out io.Writer, p *remaskPlan) {
 	if p.Kept > 0 {
-		fmt.Fprintf(out, "%d value(s) left as they were, as masking them would have broken their JSON; they may still hold a secret.\n", p.Kept)
+		fmt.Fprintf(out, "%d value(s) not masked in full, as that would have broken their JSON; they may still hold a secret.\n", p.Kept)
 	}
 	if p.Unkeyed > 0 {
 		fmt.Fprintf(out, "%d compaction(s) keep their old key, so one that is captured again could be stored twice.\n", p.Unkeyed)

@@ -37,7 +37,7 @@ var remaskSteps = []string{"mask", "copy", "index", "verify", "link", "swap"}
 // remaskPlan is what a remask would change. It holds counts, never text.
 type remaskPlan struct {
 	Counts  map[string]int // rows changed per table
-	Kept    int            // values left as they were: masking would have broken their JSON
+	Kept    int            // values not masked in full: that would have broken their JSON
 	Unkeyed int            // compactions left with their old key
 	DBBytes int64
 }
@@ -61,8 +61,8 @@ func remaskColumns(table string, cols []dbColumn) []string {
 // remaskJSON are the columns that hold JSON and must go on doing so.
 var remaskJSON = map[string]bool{"input": true, "facts": true, "concepts": true, "detail": true}
 
-// remaskValue is what column of table stores once old is masked again. kept means old stays
-// because masking it would have broken its JSON.
+// remaskValue is what column of table stores once old is masked again. kept means that it is
+// not masked in full, because that would have broken its JSON.
 func remaskValue(table, column, old string) (now string, kept bool) {
 	switch {
 	case table == "work_state" && column == "list_name":
@@ -84,7 +84,11 @@ func remaskText(old string, isJSON bool) (string, bool) {
 	if !ok {
 		return old, true
 	}
-	return each, memdRemask(each) != each // what is left of it could not be masked
+	// With its strings masked, the whole may be maskable after all.
+	if now = memdRemask(each); json.Valid([]byte(now)) {
+		return now, false
+	}
+	return each, true
 }
 
 // remaskStrings masks every string of a JSON document, and writes it anew only if one changed.
@@ -477,7 +481,8 @@ func fillNewFile(ctx context.Context, conn *sql.Conn, path string, names []strin
 
 // applyRemask rewrites dir's database with its text masked again. db is that database, open
 // (its lock keeps every other process out until the swap is done). It returns what changed
-// and the name the old file is kept under, "" when nothing changed.
+// and the name the old file is kept under, "" when nothing changed. An error with that name
+// means that the new file is in place, but the rename may not outlive a power cut.
 func applyRemask(ctx context.Context, db *sql.DB, dir string) (p *remaskPlan, kept string, err error) {
 	live := filepath.Join(dir, "memory.duckdb")
 	fi, err := os.Stat(live)
@@ -585,7 +590,6 @@ func applyRemask(ctx context.Context, db *sql.DB, dir string) (p *remaskPlan, ke
 	if err := os.Link(live, kept); err != nil {
 		return nil, "", fmt.Errorf("keep a copy of the old database: %w", err)
 	}
-	// Everything that can fail comes before the swap: after it the database is not "unchanged".
 	if err = syncPath(backups); err == nil {
 		err = memdForgetStep("swap")
 	}
@@ -593,6 +597,9 @@ func applyRemask(ctx context.Context, db *sql.DB, dir string) (p *remaskPlan, ke
 		err = swapDatabase(dir, next)
 	}
 	if err != nil {
+		if now, serr := os.Stat(live); serr == nil && !os.SameFile(fi, now) {
+			return p, kept, err
+		}
 		removeSelfLinks(dir)
 		return nil, "", err
 	}
