@@ -5,6 +5,11 @@ guardrails, memory and context-guard share one version; see
 [jj-scoll/rtk](https://github.com/jj-scoll/rtk). Each release's full notes are on
 [GitHub Releases](https://github.com/jj-scoll/broodhall/releases).
 
+## 1.12.11
+
+- guardrails and memory: the programs are built with Go 1.27.5, which fixes four standard-library security advisories they could reach. (#94)
+- Releases carry their signed build provenance as `provenance.intoto.jsonl`, so a download can be checked against it. (#94)
+
 ## 1.12.10
 
 - guardrails: masked secret-file reads now hide the password in `scheme://user:pass@host` and `scheme://:pass@host` URLs (shown as `[url-password:tag]`; scheme, user and host stay readable). A recursive `grep`, `rg` or `git grep` of a directory that holds a `.env`, `*.tfvars` or other file protected by name is now masked line by line for the lines that come from those files, instead of printing their values.
