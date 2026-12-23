@@ -277,7 +277,9 @@ automatic one has its hashes in git and cannot be rebuilt (see
 [Checksums in git](#checksums-in-git)). For a tag from before the binary was renamed
 (its source has `cmd/claude-tools`), pick that tag under "Use workflow from", so the build
 makes the `claude-tools_*` assets its launcher downloads. A failed automatic run leaves `main` and the tags
-as they were; re-run it, or merge the next change.
+as they were; re-run it, or merge the next change. If its `release / publish` job had already
+passed, choose "Re-run all jobs": the failed run deleted its draft release, and re-running only
+the failed jobs does not make it again (`finalize` then stops before it pushes anything).
 
 ## Setup
 
