@@ -5,6 +5,12 @@ guardrails, memory and context-guard share one version; see
 [jj-scoll/rtk](https://github.com/jj-scoll/rtk). Each release's full notes are on
 [GitHub Releases](https://github.com/jj-scoll/broodhall/releases).
 
+## 1.12.15
+
+- guardrails: the shell command a skill runs as it loads (Claude Code 2.1.332 and later), the url of a Monitor WebSocket watch, and the Artifact, SendUserFile and RemoteTrigger tools now go through the guards. (#102)
+- guardrails: a tool call is now blocked, with a message saying what to do, when `pre-tool-use` cannot read the hook input. An unexpected type in a field the guard does not check no longer affects how the call is judged. (#102)
+- guardrails: the `Read` guard and the config gate also block when they cannot read the hook input, and an unexpected type in an unrelated field no longer switches off the protected-secret-file block on `Read`. (#102)
+
 ## 1.12.14
 
 - guardrails: `/guardrails:setup` offers its harmless demo of a block first, before it asks you anything. Its text about the `dd` guard is corrected: the guard blocks a `dd` that writes to something under `/dev/`, not every `dd`. (#98)
