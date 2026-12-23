@@ -1,3 +1,12 @@
+// Parts of this file are adapted from claude-mem (https://github.com/thedotmack/claude-mem):
+// the replay of entries, the list lines, wsAgo, wsTruncate and the input checks.
+// The facts and user-facts lists are broodhall's own.
+// From src/services/context/sections/WorkStateRenderer.ts,
+// src/shared/observer-health.ts, src/services/worker/http/routes/WorkStateRoutes.ts.
+// SPDX-FileCopyrightText: Copyright 2026 Alex Newman
+// SPDX-License-Identifier: MIT AND Apache-2.0
+// Modified: rewritten in Go and changed for broodhall. See NOTICE.
+
 package main
 
 import (

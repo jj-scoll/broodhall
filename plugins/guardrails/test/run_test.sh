@@ -50,7 +50,9 @@ mkrelease() {
 	a=${name}_${os}_$arch.tar.gz
 	mkdir -p "$rel/v$ver" "$rel/work"
 	mkstub "$rel/work/$name"
-	tar -czf "$rel/v$ver/$a" -C "$rel/work" "$name"
+	mkdir -p "$rel/work/LICENSES" # a release archive also holds the licence files
+	for f in LICENSE NOTICE LICENSES/Apache-2.0.txt; do echo text >"$rel/work/$f"; done
+	tar -czf "$rel/v$ver/$a" -C "$rel/work" "$name" LICENSE NOTICE LICENSES
 	if [ -n "${2-}" ]; then
 		echo "$2  $a" >"$rel/v$ver/checksums.txt"
 	else

@@ -165,6 +165,8 @@ equal, then runs the tests and builds:
   loads), built with cgo on four native runners: Linux amd64 and arm64 (on Ubuntu 22.04, which
   sets the glibc floor at 2.35), and macOS amd64 and arm64. The tests run with the extensions
   loaded first.
+- Every archive also holds `LICENSE`, `NOTICE` and `LICENSES/` (the licences of the third-party
+  parts). The launchers unpack only the program and `ext/`, so these stay in the archive.
 - `checksums.txt`: sha256 of all eight archives (the publish job stops unless there are exactly
   eight). A launcher reads it, and only the line for its own archive, when its plugin
   directory has no `checksums.txt`; see [Checksums in git](#checksums-in-git).

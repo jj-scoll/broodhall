@@ -51,7 +51,9 @@ mkrelease() {
 	rel=$1
 	mkdir -p "$rel/v$ver" "$rel/work"
 	mkstub "$rel/work/guardrails"
-	tar -czf "$rel/v$ver/$asset" -C "$rel/work" guardrails
+	mkdir -p "$rel/work/LICENSES" # a release archive also holds the licence files
+	for f in LICENSE NOTICE LICENSES/Apache-2.0.txt; do echo text >"$rel/work/$f"; done
+	tar -czf "$rel/v$ver/$asset" -C "$rel/work" guardrails LICENSE NOTICE LICENSES
 	(cd "$rel/v$ver" && $sum "$asset" >checksums.txt)
 	# A wrong sum for certain. Swapping the real sum's first digit for 0 left it unchanged one run
 	# in sixteen (the archive embeds its mtime, so the sum varies), which made this case flaky.

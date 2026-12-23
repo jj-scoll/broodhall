@@ -1,3 +1,11 @@
+// Parts of this file are adapted from claude-mem (https://github.com/thedotmack/claude-mem):
+// the type icons, the tools' output text and layout, dE, fE and memdHC.
+// From src/services/worker/SearchManager.ts and FormattingService.ts,
+// src/servers/mcp-text-format.ts, plugin/modes/code.json.
+// SPDX-FileCopyrightText: Copyright 2026 Alex Newman
+// SPDX-License-Identifier: MIT AND Apache-2.0
+// Modified: rewritten in Go and changed for broodhall. See NOTICE.
+
 package main
 
 // memory read tools: search, timeline, get_observations, get_tool_uses. Each takes the same

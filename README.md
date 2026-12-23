@@ -136,4 +136,6 @@ per-package numbers and every suite CI runs.
 
 ## License
 
-MIT
+MIT, except for the parts listed in [NOTICE](NOTICE). The memory plugin began as a rebuild of
+[claude-mem](https://github.com/thedotmack/claude-mem) and includes parts adapted from it
+(Apache-2.0).
