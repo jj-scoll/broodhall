@@ -49,6 +49,8 @@ on:
       - "go.mod"
       - "go.sum"
       - ".claude-plugin/**"
+  # By hand, for a release that failed because of a workflow: a fix under .github starts no run.
+  workflow_dispatch:
 
 # One release at a time. A queued run waits (never cancelled mid-release) and builds from the
 # branch tip at the time it starts, so it picks up everything merged while it waited.
