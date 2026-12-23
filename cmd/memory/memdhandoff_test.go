@@ -49,13 +49,13 @@ func TestClaimHandoffFormat(t *testing.T) {
 		want   string
 	}{
 		{"relative file joins project_dir and ids are listed", hoEntry("Goal: ship"),
-			"# Handoff left by an earlier session (written 10 minutes ago, shown once)\nGoal: ship\nDetails: get_observations ids 12,34; full text in /work/p/HANDOFF-abc.md"},
+			"# Handoff left by an earlier session (written 10min ago, shown once)\nGoal: ship\nDetails: get_observations ids 12,34; full text in /work/p/HANDOFF-abc.md"},
 		{"absolute file kept, no ids", map[string]any{"text": "  Goal: ship  \n", "handoff_file": "/elsewhere/H.md", "project_dir": "/work/p"},
-			"# Handoff left by an earlier session (written 10 minutes ago, shown once)\nGoal: ship\nDetails: full text in /elsewhere/H.md"},
+			"# Handoff left by an earlier session (written 10min ago, shown once)\nGoal: ship\nDetails: full text in /elsewhere/H.md"},
 		{"no handoff_file defaults to HANDOFF.md", map[string]any{"text": "Goal: ship", "project_dir": "/work/p"},
-			"# Handoff left by an earlier session (written 10 minutes ago, shown once)\nGoal: ship\nDetails: full text in /work/p/HANDOFF.md"},
+			"# Handoff left by an earlier session (written 10min ago, shown once)\nGoal: ship\nDetails: full text in /work/p/HANDOFF.md"},
 		{"no project_dir leaves the name as written", map[string]any{"text": "Goal: ship", "handoff_file": "H.md"},
-			"# Handoff left by an earlier session (written 10 minutes ago, shown once)\nGoal: ship\nDetails: full text in H.md"},
+			"# Handoff left by an earlier session (written 10min ago, shown once)\nGoal: ship\nDetails: full text in H.md"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -191,7 +191,7 @@ func TestStartContextClaimsHandoffFirst(t *testing.T) {
 		t.Fatalf("buildContext must not claim:\n%s", b)
 	}
 	block := buildStartContext(db, "p", "startup", hoNow)
-	if !strings.HasPrefix(block, "# Handoff left by an earlier session (written about 1 hour ago, shown once)\n"+ctxStoredNote+ctxHandoffNote+"\nGoal: ship it\nDetails:") {
+	if !strings.HasPrefix(block, "# Handoff left by an earlier session (written 1h ago, shown once)\n"+ctxStoredNote+ctxHandoffNote+"\nGoal: ship it\nDetails:") {
 		t.Errorf("handoff must lead the block:\n%.300s", block)
 	}
 	if !strings.Contains(block, "# Work state") || !strings.Contains(block, "Some observation") {

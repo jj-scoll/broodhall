@@ -188,7 +188,7 @@ func TestRecallLookupKeepsNewestNote(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"newest-change", "old-decision-4", "old-decision-3"} {
+	for _, want := range []string{"#9 2026-03-10 change: newest-change", "old-decision-4", " decision: old-decision-3"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("missing %q:\n%s", want, got)
 		}

@@ -50,8 +50,8 @@ func ctxWS(t *testing.T, db *sql.DB, project, list string, row map[string]any) {
 }
 
 var (
-	ctxObsLine = regexp.MustCompile(`(?m)^\d+ (\d+:\d+[ap]|") \S+ `)
-	ctxSumLine = regexp.MustCompile(`(?m)^S\d+ `)
+	ctxObsLine = regexp.MustCompile(`(?m)^#\d+ \d\d:\d\d \w+: `)
+	ctxSumLine = regexp.MustCompile(`(?m)^#S\d+ \d\d:\d\d session: `)
 )
 
 func TestMemdContextJSONShape(t *testing.T) {
@@ -77,8 +77,8 @@ func TestMemdContextJSONShape(t *testing.T) {
 func TestMemdContextEmptyDB(t *testing.T) {
 	db := ctxDB(t)
 	block := buildContext(db, "p", ctxNow)
-	if !strings.Contains(block, "# Work state: to-do lists and notes that persist across sessions") ||
-		!strings.Contains(block, "No open items yet.") {
+	if !strings.Contains(block, "# Work state: to-dos and notes kept across sessions") ||
+		!strings.Contains(block, "Nothing is open.") {
 		t.Errorf("empty block missing work state header or placeholder:\n%s", block)
 	}
 	if n := ctxSize(block); n > 1500 || n == 0 {
@@ -131,7 +131,7 @@ func TestMemdContextSelectionCounts(t *testing.T) {
 	if strings.Index(block, "obs-title-11") > strings.Index(block, "obs-title-30") {
 		t.Error("timeline not oldest first")
 	}
-	for _, want := range []string{"# [p] recent context, 2026-03-10 12:00pm UTC", "Each row: ID, time, type marker, title", "### Mar 9, 2026"} {
+	for _, want := range []string{"# Recent work in p, as of 2026-03-10 12:00 UTC", "20 notes (about ", "2026-03-09 Mon"} {
 		if !strings.Contains(block, want) {
 			t.Errorf("missing %q in\n%s", want, block)
 		}
@@ -144,12 +144,12 @@ func TestMemdContextLastSummary(t *testing.T) {
 	ctxObs(t, db, 1, "p", "obs-one", "n", base)
 	ctxSum(t, db, 1, "p", "older", "learned-older", base.Add(-time.Hour))
 	block := buildContext(db, "p", ctxNow)
-	if strings.Contains(block, "**Learned**") {
+	if strings.Contains(block, "learned:") {
 		t.Error("last summary older than the newest observation must be hidden")
 	}
 	ctxSum(t, db, 2, "p", "newer", "learned-newer", base.Add(time.Hour))
 	block = buildContext(db, "p", ctxNow)
-	if !strings.Contains(block, "**Learned**: learned-newer") || strings.Contains(block, "learned-older") {
+	if !strings.Contains(block, "Latest session summary:\nlearned: learned-newer") || strings.Contains(block, "learned-older") {
 		t.Errorf("last summary section wrong:\n%s", block)
 	}
 }
@@ -167,7 +167,7 @@ func TestMemdContextWorkState(t *testing.T) {
 	ctxWS(t, db, "p", "other-list", map[string]any{"task": "x", "status": "done"})
 	block := buildContext(db, "p", now)
 	for _, want := range []string{
-		"Still open:", "- build: owner=someone, updated", "  - [doing] alpha-task, updated", "  - [todo] beta-task, updated",
+		"Open work:", "list build: owner=someone (set ", "  doing: alpha-task (", "  todo: beta-task (",
 		"# Project facts (durable)", "- color: blue", "- shared: from-project",
 		"# Facts (all projects)", "- units: metric",
 	} {
@@ -181,7 +181,7 @@ func TestMemdContextWorkState(t *testing.T) {
 		}
 	}
 	// durable lists never show as to-do lists
-	if strings.Contains(block, "- facts") || strings.Contains(block, "- user-facts") {
+	if strings.Contains(block, "list facts") || strings.Contains(block, "list user-facts") {
 		t.Errorf("durable list rendered as a to-do list:\n%s", block)
 	}
 }
@@ -197,7 +197,7 @@ func TestMemdContextStaleLists(t *testing.T) {
 	ins("stale", 30, `{"task":"c","status":"doing"}`)
 	ins("ancient", 100, `{"task":"d","status":"todo"}`)
 	block := buildContext(db, "p", ctxNow)
-	for _, want := range []string{"- fresh", "- stale: 2 open, stale 30d", "- ...1 list idle for 90+ days and hidden; work_state_read lists them"} {
+	for _, want := range []string{"list fresh", "list stale: 2 open, untouched for 30d", "(1 more list untouched for over 90 days; work_state_read shows it)"} {
 		if !strings.Contains(block, want) {
 			t.Errorf("missing %q in\n%s", want, block)
 		}
@@ -263,10 +263,10 @@ func TestMemdContextOversizedOpenItems(t *testing.T) {
 	if n > contextGuard {
 		t.Fatalf("JSON = %d bytes, over guard %d", n, contextGuard)
 	}
-	if !strings.Contains(block, "Still open:") || !strings.Contains(block, "more line") {
+	if !strings.Contains(block, "Open work:") || !strings.Contains(block, "more line") {
 		t.Error("open items should be present and truncated with a pointer")
 	}
-	if !strings.Contains(block, "  - [todo] task-39-00 ") {
+	if !strings.Contains(block, "  todo: task-39-00 ") {
 		t.Errorf("first open item line must survive:\n%s", block)
 	}
 }
@@ -342,19 +342,19 @@ func TestMemdContextGiantTaskKeepsItem(t *testing.T) {
 	if n := ctxSize(block); n > contextGuard {
 		t.Fatalf("JSON = %d bytes, over guard", n)
 	}
-	if !strings.Contains(block, "  - [todo] TTTT") || !strings.Contains(block, "…") {
+	if !strings.Contains(block, "  todo: TTTT") || !strings.Contains(block, "…") {
 		t.Errorf("giant task must render clipped, not vanish:\n%s", block)
 	}
-	if !strings.Contains(block, "  - [todo] second-task, updated") {
+	if !strings.Contains(block, "  todo: second-task (") {
 		t.Errorf("later items must still render when the clipped first one fits:\n%s", block)
 	}
 }
 
 func TestMemdContextShrinkPathKeepsFirstItem(t *testing.T) {
-	wd := &workData{open: []string{"- list: s, updated 1 minute ago", "  - [todo] first-item, updated 1 minute ago", "  - [todo] second-item, updated 1 minute ago"}}
+	wd := &workData{open: []string{"list s", "  todo: first-item (1min ago)", "  todo: second-item (1min ago)"}}
 	got := wd.render(0)
-	if !strings.Contains(got, "- list: s, updated 1 minute ago") || strings.Contains(got, "second-item") ||
-		!strings.Contains(got, "- ...2 more lines; work_state_read shows them") {
+	if !strings.Contains(got, "list s") || strings.Contains(got, "second-item") ||
+		!strings.Contains(got, "(2 more lines not shown; work_state_read shows them)") {
 		t.Errorf("scale 0 must keep the first line and a pointer:\n%s", got)
 	}
 }
@@ -363,10 +363,10 @@ func TestMemdContextWorkStateReadError(t *testing.T) {
 	db := ctxDB(t)
 	ctxExec(t, db, `INSERT INTO work_state (project, list_name, fields) VALUES ('p', 'build', 'not json')`)
 	block := buildContext(db, "p", ctxNow)
-	if !strings.Contains(block, "Work state unavailable (read error); try work_state_read") {
+	if !strings.Contains(block, "The work state could not be read; try work_state_read.") {
 		t.Errorf("read error must be stated:\n%s", block)
 	}
-	if strings.Contains(block, "No open items yet.") {
+	if strings.Contains(block, "Nothing is open.") {
 		t.Error("must not claim nothing is open when the read failed")
 	}
 }

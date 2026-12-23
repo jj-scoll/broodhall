@@ -1,0 +1,3 @@
+- memory: `search`, `timeline`, `get_observations`, `get_tool_uses`, the work-state tools, the `smart_` tools and the session start context now have broodhall's own output format: plain lines, types written as words instead of icons, 24-hour times and ISO dates. Tool names, arguments, IDs and stored data are unchanged. (#104)
+- memory: `get_tool_uses` now says how much it cut or left out of a long, deep or wide input or output. (#104)
+- memory: tool descriptions are rewritten, and now state the real `timeline` depth (10 on each side) and that `search` skips prompts unless asked. (#104)

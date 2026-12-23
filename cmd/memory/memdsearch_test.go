@@ -299,7 +299,7 @@ func TestMemdSearchDuringBuild(t *testing.T) {
 	}()
 	select {
 	case out := <-res:
-		if !strings.Contains(out, "Found") {
+		if !strings.Contains(out, " records: ") {
 			t.Errorf("search during build = %q", out)
 		}
 	case <-time.After(5 * time.Second):

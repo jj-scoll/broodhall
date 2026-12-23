@@ -11,22 +11,19 @@ Source:    https://github.com/thedotmack/claude-mem (v15.3.0)
 Copyright: Copyright 2026 Alex Newman
 Licence:   Apache License 2.0 (LICENSES/Apache-2.0.txt)
 
-broodhall's memory plugin began as a rebuild of claude-mem. These files include text
-and code adapted from it. All of them were changed: the code was rewritten in Go, and
-much of the text was reworded.
+broodhall's memory plugin began as a rebuild of claude-mem. Its output text, layout and
+helper code have since been rewritten. These files keep parts of its design:
 
-  cmd/memory/memmcp.go        tool descriptions and input schemas
-  cmd/memory/memdquery.go     type icons, output of the search, timeline and get tools,
-                              the tool input and output outline, the size cut
-  cmd/memory/memdcontext.go   base work-state rules, "Still open" list, context header,
-                              legend, rows and summary (the facts sections, the handoff
-                              block and the size limits are broodhall's own)
-  cmd/memory/memdworkstate.go work-state replay, list lines, ages and input checks (the
+  cmd/memory/memmcp.go        tool names, arguments and input schemas
+  cmd/memory/memdquery.go     what the search, timeline and get tools return, and their limits
+  cmd/memory/memdcontext.go   what the session start context holds (the facts sections, the
+                              handoff block and the size limits are broodhall's own)
+  cmd/memory/memdworkstate.go the work-state data model and how its entries are replayed (the
                               facts and user-facts lists are broodhall's own)
-  cmd/memory/memsmart.go      symbol icons and smart_search output
+  cmd/memory/memsmart.go      what the smart_search tool returns
 
-The expected output in cmd/memory/testdata/memory/golden_formats and in the tests of
-these files repeats some of that text.
+Earlier versions, in the git history and in past releases, include text and code adapted
+from it.
 
 claude-mem's NOTICE file reads:
 

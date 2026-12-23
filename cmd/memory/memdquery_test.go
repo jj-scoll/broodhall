@@ -2,11 +2,13 @@ package main
 
 import (
 	"database/sql"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 // Fixture rows are synthetic. The golden files in testdata/memory/golden_formats follow the
@@ -109,14 +111,14 @@ func TestMemdQuerySearchFilters(t *testing.T) {
 		in   []string
 		out  []string
 	}{
-		{"type bugfix via obs_type", map[string]any{"obs_type": "bugfix"}, []string{"#1 |", "(1 obs, 0 sessions, 0 prompts)"}, []string{"#2 |", "#S1"}},
-		{"type alias", map[string]any{"type": "feature"}, []string{"#3 |"}, []string{"#1 |", "#S1"}},
-		{"obs_type list", map[string]any{"obs_type": "bugfix,change"}, []string{"#1 |", "#4 |"}, []string{"#2 |", "#3 |"}},
-		{"project", map[string]any{"project": "proj-b"}, []string{"#3 |"}, []string{"#1 |", "#2 |", "#S1"}},
-		{"category sessions", map[string]any{"type": "sessions"}, []string{"#S1 |"}, []string{"#1 |"}},
-		{"date range", map[string]any{"dateStart": "2026-03-03", "dateEnd": "2026-03-04"}, []string{"#3 |"}, []string{"#1 |", "#4 |"}},
-		{"limit", map[string]any{"limit": float64(1)}, []string{"#3 |", "(4 obs, 1 sessions"}, []string{"#4 |"}},
-		{"orderBy date_asc", map[string]any{"orderBy": "date_asc"}, []string{"#1 |"}, nil},
+		{"type bugfix via obs_type", map[string]any{"obs_type": "bugfix"}, []string{"#1 ", "1 observation, 0 session summaries, 0 prompts"}, []string{"#2 ", "#S1"}},
+		{"type alias", map[string]any{"type": "feature"}, []string{"#3 "}, []string{"#1 ", "#S1"}},
+		{"obs_type list", map[string]any{"obs_type": "bugfix,change"}, []string{"#1 ", "#4 "}, []string{"#2 ", "#3 "}},
+		{"project", map[string]any{"project": "proj-b"}, []string{"#3 "}, []string{"#1 ", "#2 ", "#S1"}},
+		{"category sessions", map[string]any{"type": "sessions"}, []string{"#S1 "}, []string{"#1 "}},
+		{"date range", map[string]any{"dateStart": "2026-03-03", "dateEnd": "2026-03-04"}, []string{"#3 "}, []string{"#1 ", "#4 "}},
+		{"limit", map[string]any{"limit": float64(1)}, []string{"#3 ", "4 observations, 1 session summary", "Showing 1"}, []string{"#4 "}},
+		{"orderBy date_asc", map[string]any{"orderBy": "date_asc"}, []string{"#1 "}, nil},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -138,7 +140,7 @@ func TestMemdQuerySearchFilters(t *testing.T) {
 	}
 	t.Run("orderBy date_asc puts oldest first", func(t *testing.T) {
 		got, _ := memSearch(db, map[string]any{"orderBy": "date_asc"})
-		if strings.Index(got, "### Mar 2, 2026") > strings.Index(got, "### Mar 3, 2026") {
+		if strings.Index(got, "2026-03-02 Mon") > strings.Index(got, "2026-03-03 Tue") {
 			t.Errorf("Mar 2 group should precede Mar 3:\n%s", got)
 		}
 	})
@@ -169,11 +171,11 @@ func TestMemdQuerySearchRanking(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(got, "#10 |") {
+	if !strings.Contains(got, "#10 ") {
 		t.Fatalf("exact path match missing:\n%s", got)
 	}
 	// 11 shares the token "zap" (OR semantics) and is newer, but 10 holds the whole path.
-	i10, i11 := strings.Index(got, "#10 |"), strings.Index(got, "#11 |")
+	i10, i11 := strings.Index(got, "#10 "), strings.Index(got, "#11 ")
 	if i11 < 0 || i10 > i11 {
 		t.Errorf("expected #10 before #11 by relevance (11 should still match on zap):\n%s", got)
 	}
@@ -190,7 +192,7 @@ func TestMemdQueryRawToolUsesExcludedFromSearch(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if strings.Contains(got, "| #") && args["query"] != nil || strings.Contains(got, "toolu_") || strings.Contains(got, "go test") {
+		if strings.Contains(got, "\n#") && args["query"] != nil || strings.Contains(got, "toolu_") || strings.Contains(got, "go test") {
 			t.Errorf("raw tool use leaked into search %v:\n%s", args, got)
 		}
 	}
@@ -212,11 +214,11 @@ func TestMemdQueryTimeline(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(got, "**Window:** 1 before, 1 after | **Items:** 3") {
+		if !strings.Contains(got, "3 records, up to 1 before and 1 after it.") {
 			t.Errorf("window line:\n%s", got)
 		}
 		// The window counts every record kind: prompt, anchor, summary. #1 and #4 are out.
-		if strings.Contains(got, "#4 |") || strings.Contains(got, "#1 |") || !strings.Contains(got, "User Prompt #1") || !strings.Contains(got, "#S1") {
+		if strings.Contains(got, "#4 ") || strings.Contains(got, "#1 ") || !strings.Contains(got, "prompt (turn 1)") || !strings.Contains(got, "#S1") {
 			t.Errorf("records outside the window:\n%s", got)
 		}
 	})
@@ -225,7 +227,7 @@ func TestMemdQueryTimeline(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.HasPrefix(got, "# Timeline for query: \"export\"\n**Anchor:** Observation #3 - Add export command\n") {
+		if !strings.HasPrefix(got, "Timeline around #3 (best match for \"export\"): ") {
 			t.Errorf("query header:\n%s", got)
 		}
 	})
@@ -234,7 +236,7 @@ func TestMemdQueryTimeline(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(got, "**🎯 #S1** Harden the widget parser (Mar 2, 2026, 9:10 AM) <- **ANCHOR**") {
+		if !strings.Contains(got, "#S1 09:10 session: Harden the widget parser <- ANCHOR") {
 			t.Errorf("session anchor:\n%s", got)
 		}
 	})
@@ -244,11 +246,11 @@ func TestMemdQueryTimeline(t *testing.T) {
 			args map[string]any
 			want string
 		}{
-			{"neither", map[string]any{}, `Error: pass an "anchor" or a "query"`},
-			{"both", map[string]any{"anchor": float64(1), "query": "x"}, `Error: "anchor" and "query" cannot be combined; pass only one`},
-			{"missing obs", map[string]any{"anchor": float64(999)}, "Observation #999 not found"},
-			{"bad depth", map[string]any{"anchor": float64(1), "depth_before": float64(-1)}, "depth_before and depth_after must each be a whole number, 0 or higher"},
-			{"no query hit", map[string]any{"query": "zzzqqqnomatch"}, `Nothing in memory matches "zzzqqqnomatch". Try other search words.`},
+			{"neither", map[string]any{}, `Error: timeline needs an "anchor" or a "query".`},
+			{"both", map[string]any{"anchor": float64(1), "query": "x"}, `Error: give "anchor" or "query", not both.`},
+			{"missing obs", map[string]any{"anchor": float64(999)}, "No observation #999 in this project scope."},
+			{"bad depth", map[string]any{"anchor": float64(1), "depth_before": float64(-1)}, "depth_before and depth_after must be whole numbers, 0 or more."},
+			{"no query hit", map[string]any{"query": "zzzqqqnomatch"}, `No note matches "zzzqqqnomatch", so there is nothing to center the timeline on.`},
 		}
 		for _, tt := range tests {
 			t.Run(tt.name, func(t *testing.T) {
@@ -270,18 +272,18 @@ func TestMemdQueryGetObservations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Index(got, "#1 —") > strings.Index(got, "#3 —") {
+	if strings.Index(got, "#1 bugfix") > strings.Index(got, "#3 feature") {
 		t.Errorf("date_asc order:\n%s", got)
 	}
 	got, _ = memGetObservations(db, map[string]any{"ids": []any{float64(999)}})
-	if got != "None of those IDs match an observation." {
+	if got != "No observation is stored under those IDs." {
 		t.Errorf("missing id: %q", got)
 	}
 	if _, err := memGetObservations(db, map[string]any{}); err == nil {
 		t.Error("missing ids must be an error")
 	}
 	got, _ = memGetObservations(db, map[string]any{"ids": []any{float64(1), float64(3)}, "limit": float64(1)})
-	if !strings.HasPrefix(got, "Observations (1).") {
+	if !strings.HasPrefix(got, "1 observation.") {
 		t.Errorf("limit: %q", got)
 	}
 }
@@ -296,23 +298,23 @@ func TestMemdQueryGetToolUses(t *testing.T) {
 		if strings.Contains(got, "hunter2xyz99") {
 			t.Errorf("secret leaked:\n%s", got)
 		}
-		if !strings.Contains(got, "Tool #2 — Bash") {
+		if !strings.Contains(got, "tool #2 Bash") {
 			t.Errorf("row missing:\n%s", got)
 		}
 	})
 	t.Run("project and session filters", func(t *testing.T) {
 		got, _ := memGetToolUses(db, map[string]any{"ids": []any{float64(1), float64(3)}, "project": "proj-b"})
-		if !strings.Contains(got, "Tool #3") || strings.Contains(got, "Tool #1") {
+		if !strings.Contains(got, "tool #3") || strings.Contains(got, "tool #1") {
 			t.Errorf("project filter:\n%s", got)
 		}
 		got, _ = memGetToolUses(db, map[string]any{"ids": []any{float64(1), float64(3)}, "contentSessionId": "s1"})
-		if !strings.Contains(got, "Tool #1") || strings.Contains(got, "Tool #3") {
+		if !strings.Contains(got, "tool #1") || strings.Contains(got, "tool #3") {
 			t.Errorf("session filter:\n%s", got)
 		}
 	})
 	t.Run("none", func(t *testing.T) {
 		got, _ := memGetToolUses(db, map[string]any{"ids": []any{float64(99)}})
-		if got != "None of those IDs match a tool call." {
+		if got != "No tool call is stored under those IDs." {
 			t.Errorf("got %q", got)
 		}
 	})
@@ -338,7 +340,7 @@ func TestMemdQueryPathOnlyInObservationFiles(t *testing.T) {
 	pos := func(got string, ids ...string) []int {
 		var p []int
 		for _, id := range ids {
-			p = append(p, strings.Index(got, "| #"+id+" |"))
+			p = append(p, strings.Index(got, "\n#"+id+" "))
 		}
 		return p
 	}
@@ -357,62 +359,122 @@ func TestMemdQueryPathOnlyInObservationFiles(t *testing.T) {
 		if p[1] >= 0 && p[0] > p[1] {
 			t.Errorf("%s: #20 must rank before the newer fts hit #21:\n%s", q, got)
 		}
-		if strings.Count(got, "| #20 |") != 1 {
+		if strings.Count(got, "\n#20 ") != 1 {
 			t.Errorf("%s: #20 duplicated:\n%s", q, got)
 		}
 	}
 	// A '/' boundary is required: a bare suffix of a file name does not match.
 	got, _ := memSearch(db, map[string]any{"query": "nly_in_files.go", "project": "proj-a"})
-	if strings.Contains(got, "| #20 |") {
+	if strings.Contains(got, "\n#20 ") {
 		t.Errorf("mid-name suffix matched:\n%s", got)
 	}
 	// LIKE wildcards in the query are literal.
 	got, _ = memSearch(db, map[string]any{"query": "zap/%.go", "project": "proj-a"})
-	if strings.Contains(got, "| #20 |") {
+	if strings.Contains(got, "\n#20 ") {
 		t.Errorf("wildcard matched:\n%s", got)
 	}
 }
 
-// Nested objects and lists start on the line after their key, indented one level, matching the
-// depth indentation dE already applies to the children.
-func TestMemdDENestedLayout(t *testing.T) {
+// Tool payloads print one line per value, addressed by its path, in the stored key order.
+func TestMemdPayloadLines(t *testing.T) {
+	long := strings.Repeat("é", payloadMaxString) // twice the byte cap
 	tests := []struct {
 		name string
 		in   string
 		want string
 	}{
-		{"flat", `{"a":1,"b":"x"}`, "a: 1\nb: x"},
-		{"nested object", `{"opts":{"n":1.5,"m":true},"z":2}`, "opts:\n  n: 1.5\n  m: true\nz: 2"},
-		{"nested list", `{"xs":["p","q"],"z":2}`, "xs:\n  1: p\n  2: q\nz: 2"},
-		{"list of objects", `[{"a":1}]`, "1:\n  a: 1"},
-		{"empty containers", `{"o":{},"l":[]}`, "o: (empty object)\nl: (empty list)"},
+		{"plain text", "hello\nworld", "hello\nworld"},
+		{"empty", "", "(empty)"},
+		{"json scalar stays text", `"quoted"`, `"quoted"`},
+		{"flat keeps key order", `{"z":1,"a":"x","m":null,"b":true,"e":""}`, "z: 1\na: x\nm: null\nb: true\ne: \"\""},
+		{"numbers as stored", `{"a":1.50,"b":1e3}`, "a: 1.50\nb: 1e3"},
+		{"nested", `{"opts":{"n":1.5,"tags":["a","b"]},"z":2}`, "opts.n: 1.5\nopts.tags[0]: a\nopts.tags[1]: b\nz: 2"},
+		{"root list", ` [{"a":1}]`, "[0].a: 1"},
+		{"empty containers", `{"o":{},"l":[]}`, "o: {}\nl: []"},
+		{"empty root", `{}`, "{}"},
+		{"odd keys are quoted", `{"a.b":1,"":2,"c\nd":3}`, "\"a.b\": 1\n\"\": 2\n\"c\\nd\": 3"},
+		{"duplicate keys both show", `{"a":1,"a":2}`, "a: 1\na: 2"},
+		{"multi-line value is indented", `{"out":"one\ntwo","n":1}`, "out:\n  one\n  two\nn: 1"},
+		{"control characters are removed", `{"a":"x\u001b[31my\u0000"}`, "a: x[31my"},
+		{"trailing data stays text", `{"a":1} [2]`, `{"a":1} [2]`},
+		{"broken json stays text", `{"a":`, `{"a":`},
+		{"depth limit", `{"a":{"b":{"c":{"d":{"e":1,"f":2}}}}}`, "a.b.c.d: (object with 2 entries, too deep to show)"},
+		{"deep list", `[[[[[1]]]]]`, "[0][0][0][0]: (list with 1 entry, too deep to show)"},
+		{"long string says what was cut", long, strings.Repeat("é", payloadMaxString/2) + " (cut: 8000 of 16000 bytes shown)"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := dE(fE(tt.in), 0); got != tt.want {
-				t.Errorf("dE(%s) =\n%q\nwant\n%q", tt.in, got, tt.want)
+			if got := strings.Join(payloadLines(tt.in), "\n"); got != tt.want {
+				t.Errorf("payloadLines(%.80q) =\n%.200q\nwant\n%.200q", tt.in, got, tt.want)
 			}
 		})
 	}
 }
 
-func TestMemdFETrailingData(t *testing.T) {
-	isText := func(v any) bool { _, ok := v.(string); return ok }
-	for _, tt := range []struct {
-		name, in string
-		text     bool
-	}{
-		{"plain object", `{"a":1}`, false},
-		{"trailing whitespace", "{\"a\":1} \n\t", false},
-		{"trailing json", `{"a":1} [2]`, true},
-		{"trailing garbage", `{"a":1} extra`, true},
-		{"trailing brace", `{"a":1} }`, true},
-		{"array trailing garbage", `[1] x`, true},
+// Nothing is dropped without saying so: every container past the entry limit reports how many.
+func TestMemdPayloadEntryLimit(t *testing.T) {
+	var list, obj []string
+	for i := range 25 {
+		list = append(list, fmt.Sprint(i))
+		obj = append(obj, fmt.Sprintf(`"k%d":%d`, i, i))
+	}
+	for name, tt := range map[string]struct{ in, last string }{
+		"list":   {"[" + strings.Join(list, ",") + "]", "(5 of 25 entries not shown)"},
+		"object": {"{" + strings.Join(obj, ",") + "}", "(5 of 25 entries not shown)"},
+		"nested": {`{"xs":[` + strings.Join(list, ",") + `]}`, "xs: (5 of 25 entries not shown)"},
 	} {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := fE(tt.in); isText(got) != tt.text {
-				t.Errorf("fE(%q) = %#v, text=%v want %v", tt.in, got, isText(got), tt.text)
+		t.Run(name, func(t *testing.T) {
+			got := payloadLines(tt.in)
+			if len(got) != payloadMaxEntries+1 || got[len(got)-1] != tt.last {
+				t.Errorf("got %d lines ending %q:\n%s", len(got), got[len(got)-1], strings.Join(got, "\n"))
 			}
 		})
+	}
+}
+
+func TestMemdTrimOutput(t *testing.T) {
+	line := strings.Repeat("界", 20) + "\n"
+	s := strings.Repeat(line, 200)
+	got := trimOutput(s, 2000)
+	if len(got) > 2000 || !utf8.ValidString(got) {
+		t.Fatalf("len %d, valid %v", len(got), utf8.ValidString(got))
+	}
+	body, note, ok := strings.Cut(got, "\n[Cut")
+	if !ok || !strings.Contains(note, fmt.Sprintf("of %d bytes", len(s))) || !strings.HasSuffix(body, "界") {
+		t.Errorf("cut should end at a line and say the full size:\n%s", got[len(got)-200:])
+	}
+	if trimOutput("short", 2000) != "short" {
+		t.Error("short text must be unchanged")
+	}
+}
+
+func TestMemdTypeWord(t *testing.T) {
+	for in, want := range map[string]string{
+		"bugfix": "bugfix", "security_alert": "security_alert", "brand-new": "brand-new",
+		"": "note", "  ": "note", "a\nb": "a b", strings.Repeat("x", 99): strings.Repeat("x", 40),
+	} {
+		if got := typeWord(in); got != want {
+			t.Errorf("typeWord(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// Stored text cannot break out of its row: a title or prompt with line breaks stays on one line.
+func TestMemdRowsStayOnOneLine(t *testing.T) {
+	db := queryFixture(t)
+	if _, err := db.Exec(`UPDATE observations SET title = 'a' || chr(10) || '#99 fake' || chr(27) WHERE id = 1`); err != nil {
+		t.Fatal(err)
+	}
+	for name, call := range map[string]func() (string, error){
+		"search":   func() (string, error) { return memSearch(db, map[string]any{}) },
+		"timeline": func() (string, error) { return memTimeline(db, map[string]any{"anchor": float64(1)}) },
+	} {
+		got, err := call()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(got, "\n#99") || strings.Contains(got, "\x1b") || !strings.Contains(got, "a #99 fake") {
+			t.Errorf("%s:\n%s", name, got)
+		}
 	}
 }

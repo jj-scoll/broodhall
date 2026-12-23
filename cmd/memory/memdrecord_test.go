@@ -213,12 +213,12 @@ func TestMemdContextSaysWhyMemoryIsNotRecording(t *testing.T) {
 			dir := withDB(t)
 			writeDaemonRecord(dir, daemonRecord{PID: os.Getpid(), Version: "9.9.9", Socket: "/nonexistent/memory.sock"})
 			return dir
-		}, []string{"not recording", "/nonexistent/memory.sock", "about 3 hours"}},
+		}, []string{"not recording", "/nonexistent/memory.sock", "3h ago"}},
 		{"failed to start", func(t *testing.T) string {
 			dir := withDB(t)
 			writeDaemonError(dir, errors.New("open memory.duckdb: Corrupt database file"))
 			return dir
-		}, []string{"not recording", "Corrupt database file", "about 3 hours"}},
+		}, []string{"not recording", "Corrupt database file", "3h ago"}},
 		{"gone without a word", withDB, []string{"not recording", "memory.log"}},
 		{"never ran", func(t *testing.T) string { return t.TempDir() }, nil},
 	} {

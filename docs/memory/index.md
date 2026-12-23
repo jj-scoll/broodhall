@@ -90,6 +90,12 @@ on [Privacy and redaction](privacy.md).
 | `smart_outline` | List the symbols in one source file. |
 | `smart_unfold` | Show one function, class or method in full. |
 
+The read tools answer in plain lines. `search` and `timeline` give one line per record under a
+heading for its day: ID, time, type, title and, for a note, its main file and rough read cost
+(`#12 14:20 bugfix: Fix the parser [src/parser.go] ~42 tok`). Session summaries are `S<n>` and
+prompts `P<n>`. `get_observations` prints labelled fields, and `get_tool_uses` prints one line per
+input or output value (`opts.tags[0]: a`), saying what it cut or left out.
+
 The three `smart_` tools run inside the MCP process, stay inside the project directory, and
 refuse credential files.
 

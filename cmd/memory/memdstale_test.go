@@ -412,7 +412,7 @@ func TestTimelineMarksStaleNotes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, "Deleted note <- **ANCHOR** (file removed since)") || !strings.Contains(out, "Changed note (file changed since)") {
+	if !strings.Contains(out, "Deleted note (file removed since)") || !strings.Contains(out, " <- ANCHOR") || !strings.Contains(out, "Changed note (file changed since)") {
 		t.Errorf("timeline notes not marked:\n%s", out)
 	}
 	if strings.Contains(out, "Fine note (file") || strings.Contains(out, "Legacy note (file") {

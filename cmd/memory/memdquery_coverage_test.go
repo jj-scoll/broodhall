@@ -2,8 +2,6 @@ package main
 
 import (
 	"database/sql"
-	"encoding/json"
-	"fmt"
 	"strings"
 	"testing"
 )
@@ -31,71 +29,71 @@ func TestMemdQueryTimelineAnchors(t *testing.T) {
 		{
 			name: "observation id as numeric string with project",
 			args: with(map[string]any{"anchor": "2", "project": "proj-a"}),
-			in:   []string{"# Timeline around anchor: 2\n", "**Window:** 1 before, 1 after | **Items:** 3"},
-			out:  []string{"#4 |", "#1 |"},
+			in:   []string{"Timeline around #2: 3 records, up to 1 before and 1 after it."},
+			out:  []string{"#4 ", "#1 "},
 		},
 		{
 			name: "observation id in another project is not found",
 			args: with(map[string]any{"anchor": float64(3), "project": "proj-a"}),
-			eq:   "Observation #3 not found",
+			eq:   "No observation #3 in this project scope.",
 		},
 		{
 			name: "summary anchor with hash and lowercase s",
 			args: with(map[string]any{"anchor": "#s1"}),
-			in:   []string{"# Timeline around anchor: S1\n", "<- **ANCHOR**"},
+			in:   []string{"Timeline around #S1: ", "<- ANCHOR"},
 		},
 		{
 			name: "summary anchor wrong project",
 			args: with(map[string]any{"anchor": "S1", "project": "proj-b"}),
-			eq:   "Session #1 not found",
+			eq:   "No session summary #S1 in this project scope.",
 		},
-		{name: "summary anchor missing", args: with(map[string]any{"anchor": "S999"}), eq: "Session #999 not found"},
+		{name: "summary anchor missing", args: with(map[string]any{"anchor": "S999"}), eq: "No session summary #S999 in this project scope."},
 		{
 			name: "summary anchor zero",
 			args: with(map[string]any{"anchor": "S0"}),
-			eq:   "A session anchor looks like S12: the letter S and a positive whole number",
+			eq:   "A session anchor is written S12: the letter S and a number above 0.",
 		},
 		{
 			name: "summary anchor with junk",
 			args: with(map[string]any{"anchor": "Sabc"}),
-			eq:   "A session anchor looks like S12: the letter S and a positive whole number",
+			eq:   "A session anchor is written S12: the letter S and a number above 0.",
 		},
 		{
 			name: "timestamp anchor splits strictly by time",
 			args: with(map[string]any{"anchor": "2026-03-02T09:10:00"}),
-			in:   []string{"# Timeline around anchor: 2026-03-02T09:10:00\n", "**Items:** 3", "#2 |", "#S1", "#4 |"},
-			out:  []string{"#1 |"},
+			in:   []string{"Timeline around 2026-03-02T09:10:00: 3 records", "#2 ", "#S1", "#4 "},
+			out:  []string{"#1 "},
 		},
 		{
 			name: "timestamp anchor with space separator",
 			args: with(map[string]any{"anchor": "2026-03-02 09:10:00", "project": "proj-a"}),
-			in:   []string{"# Timeline around anchor: 2026-03-02 09:10:00\n"},
+			in:   []string{"Timeline around 2026-03-02 09:10:00: "},
 		},
-		{name: "invalid timestamp", args: with(map[string]any{"anchor": "yesterday"}), eq: "Invalid timestamp: yesterday"},
+		{name: "invalid timestamp", args: with(map[string]any{"anchor": "yesterday"}), eq: `Invalid timestamp "yesterday": an anchor is an observation ID, S<n> or an ISO timestamp.`},
 		{
 			name: "timestamp with nothing around it",
 			args: map[string]any{"anchor": "2020-01-01", "depth_before": float64(1), "depth_after": float64(1), "project": "proj-nothing"},
-			eq:   "Nothing found around that anchor (1 before, 1 after)",
+			eq:   "No records within 1 before and 1 after that anchor.",
 		},
-		{name: "negative numeric anchor", args: with(map[string]any{"anchor": float64(-4)}), eq: "anchor must be a positive observation ID"},
-		{name: "bool anchor", args: with(map[string]any{"anchor": true}), eq: "anchor must be a positive observation ID"},
-		{name: "fractional anchor", args: with(map[string]any{"anchor": 1.5}), eq: "anchor must be a positive observation ID"},
-		{name: "blank depth string", args: map[string]any{"anchor": float64(1), "depth_after": "  "}, eq: "depth_before and depth_after must each be a whole number, 0 or higher"},
-		{name: "text depth", args: map[string]any{"anchor": float64(1), "depth_after": "many"}, eq: "depth_before and depth_after must each be a whole number, 0 or higher"},
+		{name: "negative numeric anchor", args: with(map[string]any{"anchor": float64(-4)}), eq: "anchor must be an observation ID above 0, S<n> or a timestamp."},
+		{name: "bool anchor", args: with(map[string]any{"anchor": true}), eq: "anchor must be an observation ID above 0, S<n> or a timestamp."},
+		{name: "fractional anchor", args: with(map[string]any{"anchor": 1.5}), eq: "anchor must be an observation ID above 0, S<n> or a timestamp."},
+		{name: "blank depth string", args: map[string]any{"anchor": float64(1), "depth_after": "  "}, eq: "depth_before and depth_after must be whole numbers, 0 or more."},
+		{name: "text depth", args: map[string]any{"anchor": float64(1), "depth_after": "many"}, eq: "depth_before and depth_after must be whole numbers, 0 or more."},
 		{
 			name: "query anchor scoped to project",
 			args: with(map[string]any{"query": "parser", "project": "proj-a"}),
-			in:   []string{"# Timeline for query: \"parser\"\n**Anchor:** Observation #", "**Window:** 1 before, 1 after"},
+			in:   []string{"Timeline around #", "(best match for \"parser\")", "up to 1 before and 1 after it."},
 		},
 		{
 			name: "query anchor with no hit in the requested project",
 			args: with(map[string]any{"query": "export", "project": "proj-a"}),
-			eq:   `Nothing in memory matches "export". Try other search words.`,
+			eq:   `No note matches "export", so there is nothing to center the timeline on.`,
 		},
 		{
 			name: "date filters are ignored for the anchor",
 			args: with(map[string]any{"anchor": float64(2), "dateStart": "2030-01-01"}),
-			in:   []string{"# Timeline around anchor: 2\n"},
+			in:   []string{"Timeline around #2: "},
 		},
 		{name: "bad date filter is an error text", args: with(map[string]any{"anchor": float64(2), "dateStart": "nope"})},
 	}
@@ -136,15 +134,15 @@ func TestMemdQueryTimelineAnchorContents(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(got, "#2 |") || !strings.Contains(got, "#4 |") {
+	if !strings.Contains(got, "#2 ") || !strings.Contains(got, "#4 ") {
 		t.Errorf("want nearest neighbours #2 and #4:\n%s", got)
 	}
-	if strings.Contains(got, "#1 |") {
+	if strings.Contains(got, "#1 ") {
 		t.Errorf("#1 is two records back and must be outside depth 1:\n%s", got)
 	}
 	// With depth 0 on both sides only the record at the anchor instant (the summary) remains.
 	got, _ = memTimeline(db, map[string]any{"anchor": "2026-03-02T09:10:00", "depth_before": float64(0), "depth_after": float64(0)})
-	if !strings.Contains(got, "**Items:** 1") || !strings.Contains(got, "#S1") || strings.Contains(got, "#2 |") || strings.Contains(got, "#4 |") {
+	if !strings.Contains(got, ": 1 record,") || !strings.Contains(got, "#S1") || strings.Contains(got, "#2 ") || strings.Contains(got, "#4 ") {
 		t.Errorf("depth 0 timestamp anchor:\n%s", got)
 	}
 }
@@ -190,11 +188,11 @@ func TestMemdQuerySearchNumericForms(t *testing.T) {
 		args map[string]any
 		in   string
 	}{
-		{"limit as string", map[string]any{"limit": "1"}, "#3 |"},
-		{"limit as int", map[string]any{"limit": 1}, "#3 |"},
-		{"limit as int64", map[string]any{"limit": int64(1)}, "#3 |"},
-		{"limit zero means default", map[string]any{"limit": float64(0)}, "#4 |"},
-		{"offset skips newest in each category", map[string]any{"offset": float64(1), "type": "observations"}, "(3 obs, 0 sessions, 0 prompts)"},
+		{"limit as string", map[string]any{"limit": "1"}, "#3 "},
+		{"limit as int", map[string]any{"limit": 1}, "#3 "},
+		{"limit as int64", map[string]any{"limit": int64(1)}, "#3 "},
+		{"limit zero means default", map[string]any{"limit": float64(0)}, "#4 "},
+		{"offset skips newest in each category", map[string]any{"offset": float64(1), "type": "observations"}, "3 observations, 0 session summaries, 0 prompts"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -220,55 +218,55 @@ func TestMemdQuerySearchTypeFilters(t *testing.T) {
 		{
 			name: "all categories",
 			args: map[string]any{"type": "all"},
-			in:   []string{"#1 |", "#S1 |", "#P1 |", "(4 obs, 1 sessions, 1 prompts)"},
+			in:   []string{"#1 ", "#S1 ", "#P1 ", "4 observations, 1 session summary, 1 prompt."},
 		},
 		{
 			name: "observations and prompts",
 			args: map[string]any{"type": "observations,prompts"},
-			in:   []string{"#1 |", "#P1 |", "(4 obs, 0 sessions, 1 prompts)"},
+			in:   []string{"#1 ", "#P1 ", "4 observations, 0 session summaries, 1 prompt."},
 			out:  []string{"#S1"},
 		},
 		{
 			name: "sessions and prompts",
 			args: map[string]any{"type": []any{"sessions", "prompts"}},
-			in:   []string{"#S1 |", "#P1 |"},
-			out:  []string{"#1 |", "#3 |"},
+			in:   []string{"#S1 ", "#P1 "},
+			out:  []string{"#1 ", "#3 "},
 		},
 		{
 			name: "obs_type wins over categories",
 			args: map[string]any{"obs_type": "discovery", "type": "sessions"},
-			in:   []string{"#2 |", "(1 obs, 0 sessions, 0 prompts)"},
-			out:  []string{"#S1", "#1 |"},
+			in:   []string{"#2 ", "1 observation, 0 session summaries, 0 prompts."},
+			out:  []string{"#S1", "#1 "},
 		},
 		{
 			name: "non-category type names merge with obs_type",
 			args: map[string]any{"obs_type": "bugfix", "type": "feature"},
-			in:   []string{"#1 |", "#3 |"},
-			out:  []string{"#2 |", "#4 |"},
+			in:   []string{"#1 ", "#3 "},
+			out:  []string{"#2 ", "#4 "},
 		},
 		{
 			name: "category plus a type name searches observations of that type only",
 			args: map[string]any{"type": "sessions,bugfix"},
-			in:   []string{"#1 |"},
-			out:  []string{"#S1", "#2 |"},
+			in:   []string{"#1 "},
+			out:  []string{"#S1", "#2 "},
 		},
 		{
 			name: "type list with spaces and empties",
 			args: map[string]any{"obs_type": " bugfix , ,change "},
-			in:   []string{"#1 |", "#4 |"},
-			out:  []string{"#2 |", "#3 |"},
+			in:   []string{"#1 ", "#4 "},
+			out:  []string{"#2 ", "#3 "},
 		},
 		{
 			name: "type with no rows",
 			args: map[string]any{"obs_type": "security"},
 			in:   []string{"(no notes matched)"},
-			out:  []string{"#1 |"},
+			out:  []string{"#1 "},
 		},
 		{
 			name: "project and type combined",
 			args: map[string]any{"project": "proj-b", "obs_type": "bugfix"},
 			in:   []string{"(no notes matched)"},
-			out:  []string{"#1 |"},
+			out:  []string{"#1 "},
 		},
 		{
 			name: "sessions respect the project filter",
@@ -279,7 +277,7 @@ func TestMemdQuerySearchTypeFilters(t *testing.T) {
 		{
 			name: "date_desc puts newest day first",
 			args: map[string]any{"orderBy": "date_desc"},
-			in:   []string{"### Mar 3, 2026"},
+			in:   []string{"2026-03-03 Tue"},
 		},
 	}
 	for _, tt := range tests {
@@ -302,7 +300,7 @@ func TestMemdQuerySearchTypeFilters(t *testing.T) {
 	}
 	t.Run("date_desc orders days newest first", func(t *testing.T) {
 		got, _ := memSearch(db, map[string]any{"orderBy": "date_desc"})
-		if strings.Index(got, "### Mar 3, 2026") > strings.Index(got, "### Mar 2, 2026") {
+		if strings.Index(got, "2026-03-03 Tue") > strings.Index(got, "2026-03-02 Mon") {
 			t.Errorf("Mar 3 should precede Mar 2:\n%s", got)
 		}
 	})
@@ -315,7 +313,7 @@ func TestMemdQuerySearchSources(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if want := `No results found matching "zzzqqqnomatch"`; got != want {
+		if want := `No notes match "zzzqqqnomatch".`; got != want {
 			t.Errorf("got %q want %q", got, want)
 		}
 	})
@@ -326,7 +324,7 @@ func TestMemdQuerySearchSources(t *testing.T) {
 		}
 		if !strings.HasPrefix(got, `Found 1 session(s) matching "parser" in the raw transcripts`) ||
 			!strings.Contains(got, "`s1`") || !strings.Contains(got, "[prompt] please fix the widget parser crash") ||
-			strings.Contains(got, "#1 |") {
+			strings.Contains(got, "#1 ") {
 			t.Errorf("raw search:\n%s", got)
 		}
 		got, _ = memSearch(db, map[string]any{"query": "zzzqqqnomatch", "source": "raw"})
@@ -343,7 +341,7 @@ func TestMemdQuerySearchSources(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if strings.Contains(got, "#1 |") || strings.Contains(got, "| #") {
+			if strings.Contains(got, "#1 ") || strings.Contains(got, "\n#") {
 				t.Errorf("%v should skip the notes:\n%s", args, got)
 			}
 		}
@@ -357,114 +355,6 @@ func TestMemdQuerySearchSources(t *testing.T) {
 	})
 }
 
-func TestMemdQueryDisplayFormatter(t *testing.T) {
-	parse := func(t *testing.T, s string) any {
-		t.Helper()
-		v := fE(s)
-		if _, isStr := v.(string); isStr {
-			t.Fatalf("fE(%q) stayed text", s)
-		}
-		return v
-	}
-	many := make([]string, 25)
-	for i := range many {
-		many[i] = fmt.Sprint(i)
-	}
-	manyObj := make([]string, 25)
-	for i := range manyObj {
-		manyObj[i] = fmt.Sprintf(`"k%d":%d`, i, i)
-	}
-	tests := []struct {
-		name string
-		in   any
-		want string
-	}{
-		{"nil", nil, "(not recorded)"},
-		{"string", "plain", "plain"},
-		{"true", true, "true"},
-		{"false", false, "false"},
-		{"integer number", json.Number("120"), "120"},
-		{"float number", json.Number("1.50"), "1.5"},
-		{"exponent number", json.Number("1e3"), "1000"},
-		{"unparsable number kept", json.Number("not-a-number"), "not-a-number"},
-		{"empty list", []any{}, "(empty list)"},
-		{"list", parse(t, `["a",2,true]`), "1: a\n2: 2\n3: true"},
-		{"empty object", parse(t, `{}`), "(empty object)"},
-		{"object keeps key order", parse(t, `{"z":1,"a":"x","m":null}`), "z: 1\na: x\nm: (not recorded)"},
-		{"list truncated at 20", parse(t, "["+strings.Join(many, ",")+"]"), ""},
-		{"object truncated at 20", parse(t, "{"+strings.Join(manyObj, ",")+"}"), ""},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := dE(tt.in, 0)
-			switch tt.name {
-			case "list truncated at 20", "object truncated at 20":
-				const note = "\n[Some fields were left out to keep this view short.]"
-				if !strings.HasSuffix(got, note) {
-					t.Fatalf("missing truncation note:\n%s", got)
-				}
-				if n := strings.Count(strings.TrimSuffix(got, note), "\n") + 1; n != 20 {
-					t.Errorf("kept %d entries, want 20:\n%s", n, got)
-				}
-				return
-			}
-			if got != tt.want {
-				t.Errorf("got %q want %q", got, tt.want)
-			}
-		})
-	}
-	t.Run("nested values are all rendered, in order", func(t *testing.T) {
-		got := dE(parse(t, `{"cmd":"go","opts":{"n":1.5,"tags":["a","b"]}}`), 0)
-		last := -1
-		for _, s := range []string{"cmd: go", "opts:", "n: 1.5", "tags:", "1: a", "2: b"} {
-			i := strings.Index(got, s)
-			if i < 0 || i < last {
-				t.Fatalf("%q missing or out of order in %q", s, got)
-			}
-			last = i
-		}
-	})
-	t.Run("nesting past depth 4 is omitted", func(t *testing.T) {
-		got := dE(parse(t, `{"a":{"b":{"c":{"d":{"e":1}}}}}`), 0)
-		if !strings.Contains(got, "d: [Nested value omitted]") || strings.Contains(got, "e: 1") {
-			t.Errorf("got %q", got)
-		}
-	})
-	t.Run("string capped", func(t *testing.T) {
-		got := dE(strings.Repeat("x", 20000), 0)
-		if len(got) >= 20000 {
-			t.Errorf("long string not bounded: %d bytes", len(got))
-		}
-	})
-}
-
-func TestMemdQueryFE(t *testing.T) {
-	tests := []struct {
-		name   string
-		in     string
-		isText bool
-	}{
-		{"plain text", "hello", true},
-		{"json scalar stays text", `"quoted"`, true},
-		{"object", `{"a":1}`, false},
-		{"array with leading space", " \n[1,2]", false},
-		{"broken object", `{"a":`, true},
-		{"trailing json value", `{"a":1} [2]`, true},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := fE(tt.in)
-			s, isStr := got.(string)
-			if isStr != tt.isText {
-				t.Fatalf("fE(%q) = %#v, text=%v want %v", tt.in, got, isStr, tt.isText)
-			}
-			if tt.isText && s != tt.in {
-				t.Errorf("text changed: %q", s)
-			}
-		})
-	}
-}
-
 func TestMemdQueryToolUsesStructuredPayloads(t *testing.T) {
 	db := queryFixture(t)
 	got, err := memGetToolUses(db, map[string]any{"ids": []any{float64(1)}})
@@ -472,10 +362,10 @@ func TestMemdQueryToolUsesStructuredPayloads(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Input is JSON: rendered as an outline in stored key order, numbers without decoration.
-	if !strings.Contains(got, "Input:\ncommand: go test ./...\ntimeout: 120\n") {
+	if !strings.Contains(got, "input:\n  command: go test ./...\n  timeout: 120\n") {
 		t.Errorf("structured input outline:\n%s", got)
 	}
-	if !strings.Contains(got, "Raw tool I/O (1 of 1 shown).") {
+	if !strings.Contains(got, "Tool calls shown: 1 of 1.") {
 		t.Errorf("header:\n%s", got)
 	}
 }
