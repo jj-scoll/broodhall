@@ -1,6 +1,6 @@
 #!/bin/bash
 # shellcheck disable=SC2016 # check's tests are eval'd after the run, so they are single-quoted
-# Tests for .github/scripts/draft-release.sh publish|cleanup <tag>, against a stub gh.
+# Tests for .github/scripts/draft-release.sh require|publish|cleanup <tag>, against a stub gh.
 #
 # The case that broke v1.5.2: finalize's atomic push of the commit and tag landed, then one
 # publish call got HTTP 502, and cleanup deleted the draft. Main advertised v1.5.2 with no
@@ -138,6 +138,28 @@ check "cleanup: retries a tag lookup that 502s, then deletes on 404" '[ "$rc" = 
 
 fresh; echo 99 >"$S/fail_tagref"; run cleanup
 check "cleanup: tag state unknown: fails, draft kept" '[ "$rc" != 0 ] && [ -f "$S/draft" ] && [ ! -e "$S/deleted" ]' "rc=$rc"
+
+# --- require
+fresh; run require
+check "require: a draft passes and is left alone" '[ "$rc" = 0 ] && [ -f "$S/draft" ] && [ ! -e "$S/published" ] && [ "$(patches)" = 0 ]' "rc=$rc err=$err"
+
+fresh; rm "$S/draft"; run require
+check "require: no draft (cleanup deleted it) fails and says to re-run all jobs" '[ "$rc" = 1 ] && printf %s "$err" | grep -q "v1.2.3.*all jobs"' "rc=$rc err=$err"
+
+fresh; rm "$S/draft"; run require
+check "require: a missing draft is final, no retries" '[ "$rc" = 1 ] && [ "$(sleeps)" = 0 ]' "rc=$rc sleeps=$(sleeps)"
+
+fresh; echo 2 >"$S/fail_list"; run require
+check "require: retries a listing that 502s" '[ "$rc" = 0 ] && [ "$(sleeps)" = 2 ]' "rc=$rc sleeps=$(sleeps) err=$err"
+
+fresh; echo 99 >"$S/fail_list"; run require
+check "require: a listing that keeps failing fails" '[ "$rc" = 1 ] && printf %s "$err" | grep -q "cannot tell"' "rc=$rc err=$err"
+
+# The guard only helps if finalize asks before it pushes.
+wf=$here/../workflows/autorelease.yml
+req=$(grep -n 'draft-release.sh require' "$wf" | head -n 1 | cut -d: -f1)
+push=$(grep -n 'git push --atomic' "$wf" | head -n 1 | cut -d: -f1)
+check "autorelease: finalize requires the draft before the atomic push" '[ -n "$req" ] && [ -n "$push" ] && [ "$req" -lt "$push" ]' "require line=${req:-none} push line=${push:-none}"
 
 # --- usage
 fresh; PATH="$t/bin:$PATH" STUB_STATE=$S GITHUB_REPOSITORY=o/r "$dr" publish >/dev/null 2>&1; rc=$?

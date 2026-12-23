@@ -1,5 +1,8 @@
 #!/bin/bash
-# draft-release.sh publish|cleanup <tag>     (GITHUB_REPOSITORY and GH_TOKEN from the environment)
+# draft-release.sh require|publish|cleanup <tag>     (GITHUB_REPOSITORY and GH_TOKEN from the environment)
+#   require  fails unless the draft release for <tag> exists. finalize asks before it pushes: a
+#            run that failed after its publish job has had its draft deleted by cleanup, and
+#            re-running only the failed jobs does not make it again.
 #   publish  publishes the draft release for <tag>. Retries transient API errors, and a release
 #            already published counts as done: a 502 can come back from a PATCH that applied.
 #   cleanup  for a run that did not publish. Once the tag is on the remote, main advertises the
@@ -8,7 +11,7 @@
 # v1.5.2 is why: its push landed, one publish call got HTTP 502, and cleanup deleted the draft,
 # so main advertised a version with no assets and guardrails' hooks failed closed.
 set -eu
-usage() { echo "usage: draft-release.sh publish|cleanup <tag>" >&2; exit 2; }
+usage() { echo "usage: draft-release.sh require|publish|cleanup <tag>" >&2; exit 2; }
 [ "$#" -eq 2 ] || usage
 mode=$1
 export TAG=$2
@@ -16,6 +19,21 @@ repo=$GITHUB_REPOSITORY
 tries=5
 
 drafts() { gh api "repos/$repo/releases" --paginate --jq '.[] | select(.draft and .tag_name == env.TAG) | .id'; }
+
+require() {
+	local attempt ids
+	for attempt in $(seq "$tries"); do
+		if ids=$(drafts); then
+			[ -n "$ids" ] && return 0
+			echo "::error::there is no draft release $TAG, so nothing was pushed. An earlier attempt of this run deleted it; re-run all jobs, not only the failed ones" >&2
+			return 1
+		fi
+		echo "listing the drafts failed (attempt $attempt of $tries)" >&2
+		[ "$attempt" -lt "$tries" ] && sleep $((attempt * 5))
+	done
+	echo "::error::cannot tell whether the draft release $TAG exists; nothing was pushed" >&2
+	return 1
+}
 
 publish() {
 	local attempt id
@@ -55,6 +73,7 @@ tag_state() {
 }
 
 case $mode in
+require) require ;;
 publish) publish ;;
 cleanup)
 	state=$(tag_state) || { echo "::error::cannot tell whether $TAG is on the remote; keeping its draft" >&2; exit 1; }
