@@ -385,6 +385,8 @@ var (
 	// authHeaderRE is an Authorization or X-Api-Key header and its credential: 1 the name and
 	// separator, 2 the quote that opens the value, 3 the scheme word, 4 the credential.
 	authHeaderRE = regexp.MustCompile(`(?i)(\b(?:(?:proxy-)?authorization|x-api-?key)["']?[ \t]*[:=][ \t]*)(["']?)((?:bearer|basic|token|apikey|api-key|bot)[ \t]+)?([^\s"',;()]+)`)
+	// paramNameRE is a name= or name: inside a credential, with any "$" that opens a quoted value.
+	paramNameRE = regexp.MustCompile(`([A-Za-z0-9_.-]+)(?:=+|:)\$?`)
 	// argPairRE is a flag and its value as two strings of an array: "--api-key", "value".
 	argPairRE = regexp.MustCompile(`("(--?[A-Za-z][A-Za-z0-9_.-]*)"\s*,\s*")((?:[^"\\\n]|\\.)*)"`)
 	// secretFlagRE is a normalized flag name whose value is a credential.
@@ -438,10 +440,22 @@ func (x Masker) maskAuthHeaders(s string) string {
 				to = len(s)
 			}
 		}
+		// The value before this one ran past its start: only what it left is still open.
+		if from < at {
+			if to > at {
+				b.WriteString(x.Tag("secret", s[at:to]))
+				at = to
+			}
+			continue
+		}
 		if to <= from {
 			continue
 		}
 		cred := s[from:to]
+		if i := walkKeyAt(cred, s[to:]); i >= 0 {
+			cred = strings.TrimRight(cred[:i], "&?|")
+			to = from + len(cred)
+		}
 		// "Authorization: Bearer X" as one string, as in an args array.
 		inString := quote == "" && m[6] >= 0 && m[2] > 0 && (s[m[2]-1] == '"' || s[m[2]-1] == '\'') &&
 			to < len(s) && s[to] == s[m[2]-1]
@@ -457,6 +471,27 @@ func (x Masker) maskAuthHeaders(s string) string {
 		at = to
 	}
 	return b.String() + s[at:]
+}
+
+// walkKeyAt returns where a secret name= or name: with a value starts in a header
+// credential, the value being in cred itself or quoted in after, or -1. The key walk masks
+// that value and needs the name to find it, so the header rule stops short of it. A name
+// with no value, as padded base64 can look, does not count.
+func walkKeyAt(cred, after string) int {
+	for _, m := range paramNameRE.FindAllStringSubmatchIndex(cred, -1) {
+		if !isSecretKey(cred[m[2]:m[3]]) {
+			continue
+		}
+		if strings.Trim(cred[m[1]:], `\`) != "" {
+			return m[2]
+		}
+		// A quote that only closes the string around the header has no value after it.
+		v := strings.TrimLeft(after, " \t\\")
+		if len(v) > 1 && (v[0] == '"' || v[0] == '\'') && !strings.ContainsRune(" \t\r\n,;)}]", rune(v[1])) {
+			return m[2]
+		}
+	}
+	return -1
 }
 
 // maskHeaders masks Authorization, X-Api-Key and Cookie credentials, and the values of

@@ -93,6 +93,22 @@ func TestNothingTheOldRulesHidIsReadable(t *testing.T) {
 		}
 		checkAgainstOld(t, m, in, &failures)
 	}
+	// name="value" after a header, and headers that run into each other.
+	names := []string{"token=", "api_key=", "api_key2=", "auth.token=", "password=", "oauth_token=", "id="}
+	values := []string{`"`, `'`, `\"`, `"`, ` "`, `=$'`, ""}
+	for i := 0; i < 6000; i++ {
+		in := pick(heads) + pick(gaps) + pick(opens) + pick([]string{"", "Token ", "Bearer ", "OAuth "}) +
+			pick(names) + pick(values) + diffA + diffB + pick(values) + pick(closes) + pick(tails)
+		checkAgainstOld(t, m, in, &failures)
+	}
+	parts := append(append([]string{"Bearer ", "Token ", "|", "?", "\n", diffA, diffB}, heads...), append(names, values...)...)
+	for i := 0; i < 20000; i++ {
+		in := ""
+		for n := 3 + r.IntN(9); n > 0; n-- {
+			in += pick(parts)
+		}
+		checkAgainstOld(t, m, in, &failures)
+	}
 	if failures > 0 {
 		t.Errorf("%d inputs show what the old rules hid", failures)
 	}

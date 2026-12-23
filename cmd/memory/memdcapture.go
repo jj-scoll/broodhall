@@ -30,6 +30,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/jj-scoll/broodhall/cmd/guardrails/secretfiles"
@@ -230,42 +231,102 @@ func memdLatchOff(path string, from int64, st *memdFileState) {
 }
 
 // memdSessionOff reports whether work already stored for a session is now off: the directory
-// was listed after it was queued. It checks the session's directory and its transcripts. A
-// subagent's transcript counts only against the tool calls it holds, named by toolUseID.
+// was listed after it was queued. It reads the session's transcripts, and the session row's
+// directory only when none of its own can be read, since a subagent's transcript read first
+// names that directory. A subagent's transcript counts only against the tool calls it holds,
+// named by toolUseID. While one is missing, a call the session's own do not hold is off.
 func memdSessionOff(db *sql.DB, sessionID, toolUseID string) (bool, error) {
 	if len(captureCfg.ExcludeDirs) == 0 {
 		return false, nil
 	}
-	rows, err := db.Query(`SELECT cwd, '' FROM sessions WHERE session_id = $1
-		UNION ALL SELECT '', path FROM transcript_offsets WHERE session_id = $1`, sessionID)
+	cwd, own, subs, err := memdSessionFiles(db, sessionID)
 	if err != nil {
 		return false, fmt.Errorf("excluded session check: %w", err)
 	}
+	read := false
+	for _, path := range own {
+		f, err := os.Open(path)
+		if err != nil {
+			continue
+		}
+		f.Close()
+		read = true
+		if off, _ := memdRanOff(captureCfg, path, 0, -1); off {
+			return true, nil
+		}
+	}
+	if !read && captureCfg.off(cwd) {
+		return true, nil
+	}
+	missing, traced := false, false
+	for _, path := range subs {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			missing = true
+			continue
+		}
+		if toolUseID == "" || !bytes.Contains(b, []byte(`"`+toolUseID+`"`)) {
+			continue
+		}
+		if off, _ := memdRanOff(captureCfg, path, 0, -1); off {
+			return true, nil
+		}
+		traced = true
+	}
+	if toolUseID == "" || !missing || traced {
+		return false, nil
+	}
+	return !slices.ContainsFunc(own, func(path string) bool { return memdMadeCall(path, toolUseID) }), nil
+}
+
+// memdSessionFiles returns a session row's directory and the transcripts read for it.
+func memdSessionFiles(db *sql.DB, sessionID string) (cwd string, own, subs []string, err error) {
+	rows, err := db.Query(`SELECT cwd, '' FROM sessions WHERE session_id = $1
+		UNION ALL SELECT '', path FROM transcript_offsets WHERE session_id = $1`, sessionID)
+	if err != nil {
+		return "", nil, nil, err
+	}
 	defer rows.Close()
-	off := false
 	for rows.Next() {
-		var cwd, path string
-		if err := rows.Scan(&cwd, &path); err != nil {
-			return false, fmt.Errorf("excluded session check: %w", err)
+		var c, path string
+		if err := rows.Scan(&c, &path); err != nil {
+			return "", nil, nil, err
 		}
-		if !off {
-			off = captureCfg.off(cwd)
+		switch {
+		case path == "":
+			cwd = c
+		case strings.Contains(path, "/subagents/"):
+			subs = append(subs, path)
+		default:
+			own = append(own, path)
 		}
-		if !off && path != "" {
-			off, _ = memdRanOff(captureCfg, path, 0, -1)
-			if off && strings.Contains(path, "/subagents/") {
-				off = false
-				if toolUseID != "" {
-					b, err := os.ReadFile(path)
-					if err != nil {
-						return false, fmt.Errorf("excluded session check: %w", err)
-					}
-					off = bytes.Contains(b, []byte(`"`+toolUseID+`"`))
-				}
+	}
+	return cwd, own, subs, rows.Err()
+}
+
+// memdMadeCall reports whether the transcript at path holds the tool call itself, not a
+// progress line that repeats a subagent's.
+func memdMadeCall(path, toolUseID string) bool {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	for line := range bytes.Lines(b) {
+		var l struct {
+			Message struct {
+				Content []struct{ Type, ID string }
+			}
+		}
+		if !bytes.Contains(line, []byte(toolUseID)) || json.Unmarshal(line, &l) != nil {
+			continue
+		}
+		for _, c := range l.Message.Content {
+			if c.Type == "tool_use" && c.ID == toolUseID {
+				return true
 			}
 		}
 	}
-	return off, rows.Err()
+	return false
 }
 
 // memdUnlessOff refuses a tool that writes, when it is called from an excluded directory.

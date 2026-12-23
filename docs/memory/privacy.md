@@ -82,7 +82,7 @@ Some rules are narrower:
 
 - The credential of an `Authorization` or `X-Api-Key` header is masked, keeping the scheme
   word, when it is a whole quoted string after a scheme word, or has 8 or more characters with
-  a digit.
+  a digit. An `Authorization` credential that ends in `:` is not masked.
 - `--token value` on a command line and `Cookie` values need 8 or more characters with both
   letters and digits.
 - `..._PAT` and `..._BOT` variables need 16 or more characters with both letters and digits.
@@ -174,7 +174,9 @@ What off does not do:
 - It removes nothing that is already stored. Earlier rows can still show at session start and
   in search. Tool calls and summaries still waiting to be processed are dropped. That also
   covers work queued in an allowed directory when the same session later moves into an
-  excluded one. A subagent that ran in an excluded directory takes only its own work with it.
+  excluded one. A subagent that ran in an excluded directory takes only its own work with it. If a
+  subagent's transcript has been deleted, a waiting tool call that the session's own
+  transcript does not hold is dropped too.
 - It is applied when a transcript is read. If you remove a directory from the list,
   `memory import` can store its past sessions from the transcripts.
 - If the `memory` program is not installed yet or fails, the hook launcher still saves a

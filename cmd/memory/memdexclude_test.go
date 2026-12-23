@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -397,5 +398,98 @@ func TestMemdExcludedSubagentKeepsParent(t *testing.T) {
 	}
 	if off, err := memdSessionOff(e.db, "s", ""); err != nil || off {
 		t.Errorf("parent session off = %v, %v", off, err)
+	}
+}
+
+// exclDrain claims every queued call and returns their tool ids.
+func exclDrain(t *testing.T, e *tailEnv) (ids []string) {
+	t.Helper()
+	for {
+		it, err := claimNext(e.db, memdNow(), time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if it == nil {
+			slices.Sort(ids)
+			return ids
+		}
+		ids = append(ids, it.ToolUseID)
+	}
+}
+
+// exclSub appends to a subagent transcript of session s.
+func exclSub(t *testing.T, e *tailEnv, name, turns string) string {
+	t.Helper()
+	p := e.path("s/subagents/" + name + ".jsonl")
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	tailAppend(t, p, turns)
+	return p
+}
+
+// A subagent's transcript read first names the session row's directory; the parent stays.
+func TestMemdExcludedSubagentReadFirst(t *testing.T) {
+	for _, imported := range []bool{false, true} {
+		t.Run(fmt.Sprintf("imported=%v", imported), func(t *testing.T) {
+			exclCapture(t, nil, nil)
+			e := newTailEnv(t, "")
+			var tl *memdTailer
+			if imported {
+				impOld(t, e.path("s.jsonl"), exclTurn("s", "/work/app", "A", 0))
+				impOld(t, exclSub(t, e, "agent-1", ""), exclTurn("s", "/work/private", "S", 10))
+				tl = e.tailer() // started after the files, so they are history
+				tailScan(t, tl)
+				runImport(t, e.importer(tl), false)
+			} else {
+				tailAppend(t, e.path("s.jsonl"), exclTurn("s", "/work/app", "A", 0))
+				exclSub(t, e, "agent-1", exclTurn("s", "/work/private", "S", 10))
+				tailScan(t, e.tailer())
+			}
+			exclCapture(t, []string{"/work/private"}, nil)
+			tl = e.tailer()
+			tailScan(t, tl)
+			tailAppend(t, e.path("s.jsonl"), exclTurn("s", "/work/app", "B", 20))
+			tailScan(t, tl)
+			want := []string{"toolA", "toolB"}
+			got := exclDrain(t, e)
+			if imported {
+				// Whether history is queued too is not this test's business.
+				want = want[1:]
+				got = slices.DeleteFunc(got, func(id string) bool { return id == "toolA" })
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("sent %v, want %v", got, want)
+			}
+			if off, err := memdSessionOff(e.db, "s", ""); err != nil || off {
+				t.Errorf("parent session off = %v, %v", off, err)
+			}
+		})
+	}
+}
+
+// With a subagent transcript gone, a call that no transcript accounts for is not sent.
+func TestMemdExcludedSubagentTranscriptGone(t *testing.T) {
+	exclCapture(t, nil, nil)
+	e := newTailEnv(t, "")
+	tailAppend(t, e.path("s.jsonl"), exclTurn("s", "/work/app", "A", 0))
+	tailScan(t, e.tailer())
+	gone := exclSub(t, e, "agent-1", exclTurn("s", "/work/private", "S", 10))
+	exclSub(t, e, "agent-2", exclTurn("s", "/work/app", "K", 20))
+	tailScan(t, e.tailer())
+	// A progress line in the parent that repeats the subagent's call is not the parent's call.
+	tailAppend(t, e.path("s.jsonl"), `{"type":"progress","sessionId":"s","cwd":"/work/app","data":{"message":{"message":{"content":[{"type":"tool_use","id":"toolS"}]}}}}`+"\n")
+	// Subagent calls are not queued today.
+	for _, id := range []string{"toolS", "toolK"} {
+		if _, err := e.db.Exec(`INSERT INTO queue (session_id, tool_use_id, state) VALUES ('s', ?, 'queued')`, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Remove(gone); err != nil {
+		t.Fatal(err)
+	}
+	exclCapture(t, []string{"/work/private"}, nil)
+	if got, want := exclDrain(t, e), []string{"toolA", "toolK"}; !slices.Equal(got, want) {
+		t.Errorf("sent %v, want %v", got, want)
 	}
 }
