@@ -135,7 +135,8 @@ jobs:
               gunzip > "build/ext/$e.duckdb_extension"
           done
           ls -l build/ext
-      - run: CGO_ENABLED=1 MEMORY_EXT_DIR="$PWD/build/ext" go test ./cmd/memory/...
+      # Go stops a test run after 10 minutes by default; the Intel Mac runner needs longer.
+      - run: CGO_ENABLED=1 MEMORY_EXT_DIR="$PWD/build/ext" go test -timeout 25m ./cmd/memory/...
       - name: Build
         run: |
           CGO_ENABLED=1 go build -trimpath -ldflags "-s -w -X main.stampRev=$(git rev-parse HEAD) -X main.stampVersion=$TAG" -o build/memory ./cmd/memory
