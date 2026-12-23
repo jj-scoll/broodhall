@@ -14,6 +14,8 @@ import (
 	"time"
 )
 
+const skillMaskMsg = "BLOCKED: this skill command would print a protected secret file or client data unmasked, and a skill's injected command cannot be masked. Run it with the Bash tool, which masks its output."
+
 // supersededLegacy are the legacy substrings that decide() replaces with parsed rules.
 var supersededLegacy = map[string]bool{"rm -rf /": true, "rm -rf ~": true, "rm -rf $HOME": true, "git push --force": true, "git push -f ": true}
 
@@ -172,14 +174,18 @@ func preToolUse(args []string) int {
 // racing it, and SQL clients get the PII wrap rather than rtk's rewrite.
 func preToolUseRun(data []byte, self string, rtk func([]byte) ([]byte, []byte, int), stdout, stderr io.Writer) int {
 	var in struct {
-		SessionID string `json:"session_id"`
-		ToolUseID string `json:"tool_use_id"`
-		Cwd       string `json:"cwd"`
-		ToolName  string `json:"tool_name"`
-		AgentID   string `json:"agent_id"`
-		AgentID2  string `json:"agentId"`
+		Event     json.RawMessage `json:"hook_event_name"` // raw: an odd value must not stop the guards
+		SessionID string          `json:"session_id"`
+		ToolUseID string          `json:"tool_use_id"`
+		Cwd       string          `json:"cwd"`
+		ToolName  string          `json:"tool_name"`
+		AgentID   string          `json:"agent_id"`
+		AgentID2  string          `json:"agentId"`
 		ToolInput struct {
 			Command string `json:"command"`
+			// A Monitor WebSocket watch. Raw, because another tool's parameter of the same
+			// name may have any shape, and that must not fail the parse of the whole input.
+			WS json.RawMessage `json:"ws"`
 		} `json:"tool_input"`
 	}
 	if json.Unmarshal(data, &in) != nil {
@@ -189,7 +195,11 @@ func preToolUseRun(data []byte, self string, rtk func([]byte) ([]byte, []byte, i
 	xdg := os.Getenv("XDG_CONFIG_HOME")
 	off := guardsOff(settingEnv("OFF"))
 	observe := observeOn(settingEnv("OBSERVE"))
-	if in.ToolName != "Bash" {
+	// Monitor runs a shell command like Bash does. PreSkillShellCommand is the command a
+	// skill injects as it loads: it arrives as Bash, and can be refused but never changed.
+	monitor := in.ToolName == "Monitor" && in.ToolInput.Command != ""
+	skill := string(in.Event) == `"PreSkillShellCommand"`
+	if in.ToolName != "Bash" && !monitor {
 		var raw struct {
 			ToolInput map[string]any `json:"tool_input"`
 		}
@@ -219,7 +229,14 @@ func preToolUseRun(data []byte, self string, rtk func([]byte) ([]byte, []byte, i
 			}
 			return d.Exit
 		}
-		if d, ok := egressToolDecision(in.ToolName, raw.ToolInput, in.Cwd); ok && d.Ask && !off["egress"] {
+		d, ok := egressToolDecision(in.ToolName, raw.ToolInput, in.Cwd)
+		var ws struct {
+			URL string `json:"url"`
+		}
+		if in.ToolName == "Monitor" && json.Unmarshal(in.ToolInput.WS, &ws) == nil && ws.URL != "" {
+			d, ok = egressScan(ws.URL, "the Monitor WebSocket url"), true
+		}
+		if ok && d.Ask && !off["egress"] {
 			if observe && !enforcedAlways[d.Rule] {
 				logGuardEvent(in.SessionID, wouldKind(d), d.Rule)
 				emitContext(stdout, "PreToolUse", observeNote([]decision{d}))
@@ -240,7 +257,23 @@ func preToolUseRun(data []byte, self string, rtk func([]byte) ([]byte, []byte, i
 	d := decide(env, in.ToolInput.Command)
 	switch {
 	case d.Ask:
+		if skill { // an ask refuses a skill's command: nothing is left pending
+			logGuardEvent(in.SessionID, "block", d.Rule)
+			emitAsk(stdout, "PreToolUse", d.Msg)
+			return d.Exit
+		}
 		recordAsk(in.SessionID, in.ToolUseID, d.Rule)
+		// An approved ask runs the command, so it is masked like any other: one command can
+		// ask for one part and print a secret or client data in another.
+		if cmd, masked, pii := maskCommand(env, in.ToolInput.Command, self, off); masked || pii {
+			logMasks(in.SessionID, masked, pii)
+			note := ""
+			if masked {
+				note = secretMaskNote
+			}
+			emitAskRewrite(stdout, data, cmd, d.Msg, note)
+			return d.Exit
+		}
 		emitAsk(stdout, "PreToolUse", d.Msg)
 		return d.Exit
 	case d.Exit != 0:
@@ -276,18 +309,14 @@ func preToolUseRun(data []byte, self string, rtk func([]byte) ([]byte, []byte, i
 			ctxOut += t
 		}
 	}
-	cmd, masked := secretRewrite(env, in.ToolInput.Command, self)
-	if masked {
-		logGuardEvent(in.SessionID, "mask", "secret-mask")
-	} else {
-		cmd = in.ToolInput.Command
+	cmd, masked, pii := maskCommand(env, in.ToolInput.Command, self, off)
+	if skill && (pii || masked) {
+		logGuardEvent(in.SessionID, "block", "skill-shell:unmaskable")
+		fmt.Fprintln(stderr, skillMaskMsg)
+		return 2
 	}
-	wrapped, ok := piiRewrite(cmd, self)
-	if ok = ok && !off["pii"]; ok || masked {
-		if ok {
-			logGuardEvent(in.SessionID, "mask", "pii-wrap")
-			cmd = wrapped
-		}
+	if pii || masked {
+		logMasks(in.SessionID, masked, pii)
 		emitRewrite(stdout, data, cmd, ctxOut)
 		return 0
 	}
@@ -295,7 +324,9 @@ func preToolUseRun(data []byte, self string, rtk func([]byte) ([]byte, []byte, i
 	// `rtk git -C ...` wrapper would hide the target from guards that look for it.
 	var out, errOut []byte
 	var code int
-	if !gitRetargets(in.ToolInput.Command) {
+	// A skill's command cannot be rewritten, and rtk's condensed output would hold back a
+	// Monitor command's lines, so neither goes to rtk.
+	if !monitor && !skill && !gitRetargets(in.ToolInput.Command) {
 		out, errOut, code = rtk(data)
 	}
 	stderr.Write(errOut) // exit 2: rtk's denial; exit 0: a note such as rtk missing
@@ -311,6 +342,42 @@ func preToolUseRun(data []byte, self string, rtk func([]byte) ([]byte, []byte, i
 		emitContext(stdout, "PreToolUse", ctxOut)
 	}
 	return 0
+}
+
+// maskCommand is cmd with its secret-file readers and SQL clients run through the redactor.
+func maskCommand(env *guardEnv, cmd, self string, off map[string]bool) (out string, secrets, pii bool) {
+	out, secrets = secretRewrite(env, cmd, self)
+	if !secrets {
+		out = cmd
+	}
+	if wrapped, ok := piiRewrite(out, self); ok && !off["pii"] {
+		return wrapped, secrets, true
+	}
+	return out, secrets, false
+}
+
+func logMasks(session string, secrets, pii bool) {
+	if secrets {
+		logGuardEvent(session, "mask", "secret-mask")
+	}
+	if pii {
+		logGuardEvent(session, "mask", "pii-wrap")
+	}
+}
+
+// emitAskRewrite asks about the masked command: Claude Code shows it and runs it if approved.
+func emitAskRewrite(w io.Writer, data []byte, cmd, reason, context string) {
+	var b bytes.Buffer
+	emitRewrite(&b, data, cmd, context)
+	var out map[string]map[string]any
+	d := json.NewDecoder(&b)
+	d.UseNumber()
+	d.Decode(&out)
+	out["hookSpecificOutput"]["permissionDecision"] = "ask"
+	out["hookSpecificOutput"]["permissionDecisionReason"] = reason
+	enc := json.NewEncoder(w)
+	enc.SetEscapeHTML(false)
+	enc.Encode(out)
 }
 
 // emitRewrite replaces the command and keeps the other tool_input fields (description,

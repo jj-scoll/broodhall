@@ -208,7 +208,11 @@ func piiRulesGuard(env *guardEnv, cmd string) decision {
 		}
 		return false
 	}
-	if op := fileWriteOp(cmd, isFile, isDir); op != "" {
+	op := fileWriteOp(cmd, isFile, isDir)
+	if op == "" && scriptWritesRules(cmd, isFile) {
+		op = "interpreter"
+	}
+	if op != "" {
 		return rulesDeny("pii-rules:"+op, "")
 	}
 	return decision{}
@@ -254,7 +258,7 @@ func fileWriteOp(cmd string, isFile, isDir func(string) bool) string {
 				}
 			case name == "find" && dirTok:
 				for _, a := range toks[i+1:] {
-					if a == "-delete" || a == "-exec" {
+					if a == "-delete" || a == "-exec" || (a == "-execdir" || a == "-okdir") && findWrites(seg) {
 						return "find"
 					}
 				}
