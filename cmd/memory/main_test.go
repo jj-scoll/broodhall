@@ -23,5 +23,21 @@ func TestMain(m *testing.M) {
 	}
 	// No test reads the user's settings file.
 	os.Setenv("MEMORY_SETTINGS", "/nonexistent/memory-settings.json")
-	os.Exit(m.Run())
+	// Clients and the daemon read and write files in the state dir (daemon.json, notices,
+	// backups): no test may fall through to the user's own.
+	state, err := os.MkdirTemp("", "memory-test-state-")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	os.Setenv("MEMORY_DIR", state)
+	run, err := os.MkdirTemp("", "mrun-")
+	if err != nil {
+		panic(err)
+	}
+	os.Setenv("XDG_RUNTIME_DIR", run)
+	code := m.Run()
+	os.RemoveAll(state)
+	os.RemoveAll(run)
+	os.Exit(code)
 }

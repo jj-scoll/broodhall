@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -25,8 +26,10 @@ const (
 	memdByFileDeadline  = 100 * time.Millisecond
 	memdReadHeaderLimit = 5 * time.Second
 	memdReadLimit       = 15 * time.Second
-	memdWriteLimit      = 30 * time.Second
 )
+
+// memdWriteLimit is a variable for tests.
+var memdWriteLimit = 30 * time.Second
 
 // memdUIAddr is the UI listener: loopback only. Neither the brief nor the spec names a port;
 // 9495 sits beside Quack's 9494. Tests override it.
@@ -92,11 +95,26 @@ func memdServe(ctx context.Context, dir string, roots map[string]string) error {
 	if os.Getenv("XDG_RUNTIME_DIR") == "" {
 		return errors.New("XDG_RUNTIME_DIR is not set; the daemon socket lives there")
 	}
+	// One daemon per state dir: one started from another runtime dir would only fail on the
+	// database lock.
+	if rec, ok := daemonAlreadyServing(dir); ok {
+		return fmt.Errorf("%w: pid %d on %s", errDaemonRunning, rec.PID, rec.Socket)
+	}
 	// The socket is bound first: listenSocket changes the process-wide umask, so no other
 	// goroutine may be creating files (WAL, log, workers) at that moment.
+	// Held while the daemon lives, so that `memory forget` never rewrites under it.
+	unlock, err := lockMaintenance(dir, syscall.LOCK_SH)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	os.RemoveAll(filepath.Join(dir, forgetTmpName)) // left by a killed forget; no forget runs now
 	sock := memdSockPath()
 	ln, err := listenSocket(sock)
 	if err != nil {
+		if !strings.Contains(err.Error(), "already in use") {
+			writeDaemonError(dir, err)
+		}
 		return err
 	}
 
@@ -106,6 +124,7 @@ func memdServe(ctx context.Context, dir string, roots map[string]string) error {
 	}
 	lg, err := openRotatingLog(filepath.Join(dir, "memory.log"), memdLogMax)
 	if err != nil {
+		writeDaemonError(dir, err)
 		ln.Close()
 		return err
 	}
@@ -122,6 +141,13 @@ func memdServe(ctx context.Context, dir string, roots map[string]string) error {
 
 	db, err := openMemdDB(dir)
 	if err != nil {
+		// Two started at once: losing the database lock to the other is no failure.
+		if rec, ok := lockLoser(dir, err); ok {
+			ln.Close()
+			return fmt.Errorf("%w: pid %d on %s", errDaemonRunning, rec.PID, rec.Socket)
+		}
+		writeDaemonError(dir, err) // before the close that tells a waiting client
+		log.Printf("memory serve: %v", err)
 		ln.Close()
 		return err
 	}
@@ -145,13 +171,32 @@ func memdServe(ctx context.Context, dir string, roots map[string]string) error {
 	srvErr := make(chan error, 1)
 	go func() { srvErr <- srv.Serve(ln) }()
 
+	os.Remove(filepath.Join(dir, daemonErrorName))
+	rec := daemonRecord{PID: os.Getpid(), Version: memdOwnVersion(), Socket: sock, Started: time.Now().UTC().Format(time.RFC3339)}
+	if err := writeDaemonRecord(dir, rec); err != nil {
+		log.Printf("memory: daemon record: %v", err)
+	}
+	defer removeDaemonRecord(dir)
+
+	startPluginWatch(runCtx, db, roots, stop)
+
 	var wg sync.WaitGroup
-	tailer := newMemdTailer(db, roots, time.Now())
+	startedAt := time.Now()
+	// Before the tailer runs: its first pass moves the time each root was last read.
+	if skipped, err := countSkippedSessions(db, roots, startedAt); err != nil {
+		log.Printf("memory: %v", err)
+	} else if skipped.Count > 0 {
+		saveSkipped(dir, skipped)
+		log.Printf("memory: %d older sessions were not read; `%s` records them", skipped.Count, cliCmd("import"))
+	}
+	tailer := newMemdTailer(db, roots, startedAt)
 	importer := newMemdImporter(db, roots, tailer.frontier)
 	importer.ctx = runCtx
 	memdActiveImporter.Store(importer)
 	defer memdActiveImporter.Store(nil)
-	wg.Add(7)
+	wg.Add(9)
+	go func() { defer wg.Done(); runBackupWorker(runCtx, db, dir) }()
+	go func() { defer wg.Done(); keepDaemonReachable(runCtx, srv, ln.(*socketListener), dir, rec) }()
 	// The raw-search index catches up here, not in the migration that blocks start.
 	go func() {
 		defer wg.Done()
@@ -178,7 +223,7 @@ func memdServe(ctx context.Context, dir string, roots map[string]string) error {
 	if uln, err := net.Listen("tcp", memdUIAddr); err != nil {
 		log.Printf("memory ui: not serving: %v", err)
 	} else {
-		uiSrv = &http.Server{Handler: uiHandler(db), ReadHeaderTimeout: memdReadHeaderLimit}
+		uiSrv = &http.Server{Handler: sameUserOnly(uiHandler(db)), ReadHeaderTimeout: memdReadHeaderLimit}
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -190,6 +235,7 @@ func memdServe(ctx context.Context, dir string, roots map[string]string) error {
 	}
 	// Quack: failure is logged by startQuack; memory keeps running without it.
 	quackUp := startQuack(db, dir) == nil
+	lockDownDB(db)
 	log.Printf("memory: serving on %s, state in %s", sock, dir)
 
 	var serveErr error

@@ -270,6 +270,12 @@ Time depends on your disk and your history. On one machine, 5.3 GB of transcript
 files) took 26 to 34 minutes and made a database of about 1 GB. Plan on five to six minutes
 per GB.
 
+### After a long break
+
+On start the daemon reads on in the transcripts it was following and reaches back at most
+24 hours for new ones. Sessions written before that, after it last ran, are counted and
+reported once at the next session start. [Import](#import-past-sessions) records their text.
+
 ## Stale notes
 
 A note about a file is wrong once the file changes. When the daemon stores a note, it also
@@ -329,6 +335,19 @@ memory. That is the opposite of [guardrails](../guardrails/index.md), which bloc
 fails. The reason is the job: a guard that fails open protects nothing, but a memory that
 fails closed would stop your work for no gain.
 
+## When memory is not recording
+
+A session that cannot reach the daemon starts with one line that says so: why (the start
+error, or that the process is gone or its socket is), where the log is, and when the database
+was last written. Nothing is shown on a machine where memory never ran, or when the daemon is
+only slow.
+
+The daemon writes `daemon.json` (its pid, version and socket) into the state directory, so a
+session with a different `XDG_RUNTIME_DIR` still finds it, and it re-creates its socket if
+something deletes it. `daemon-error.json` holds the reason of the last failed start. When a
+write to the database fails (a full disk, for example), `GET /healthz` answers 503 and the
+UI shows the error until a write succeeds again.
+
 ## How a project is named
 
 Every session, note, summary and work-state list is filed under a project key. The key
@@ -370,6 +389,36 @@ changed, so nothing else needs restoring. A daemon of this version recreates the
 at start and rebuilds aliases as directories are seen again, so to stay undone run the
 earlier release. Notes written under the new keys stay in the database but are invisible to
 that release.
+
+## Backups
+
+Once a day the daemon saves what cannot be rebuilt (notes, summaries, to-do lists, saved
+memories) to `backups/` in the state directory, as gzipped JSON lines. It keeps the newest
+seven and also the largest, so an emptied database cannot push out the copy that holds your
+notes. Prompts, replies and tool calls are not in them; [import](#import-past-sessions) reads
+those again while Claude Code still has the transcripts. `memory` is not on your `PATH`, so
+run it through the plugin's launcher:
+
+```sh
+m=$(ls -d ~/.claude/plugins/cache/broodhall/memory/*/ | sort -V | tail -1)
+sh "${m}scripts/run.sh" backup               # make a backup now
+sh "${m}scripts/run.sh" restore              # add back what the kept backups hold
+sh "${m}scripts/run.sh" restore FILE         # the same from one file
+```
+
+In a test on synthetic data a backup was about 8% of the database's size, so eight of them
+can take well over half as much space again as that data.
+
+Restore adds back every row the backups hold that the database lacks. It never changes or
+replaces a row. If the database is
+damaged and the daemon will not start:
+
+1. Move `memory.duckdb` (and `memory.duckdb.wal` if present) out of the state directory.
+2. Run `restore`.
+3. Run `import`.
+
+The backups are on the same disk as the database, so copy them elsewhere to survive a lost
+disk. [`forget`](privacy.md#forgetting) rewrites the kept backups, not your copies.
 
 ## Where data lives
 

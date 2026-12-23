@@ -12,6 +12,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unicode/utf8"
@@ -63,12 +64,19 @@ var memdTools = map[string]func(db *sql.DB, args map[string]any) (string, error)
 func memdHandler(db *sql.DB) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		if since, reason := (&uiAPI{db: db}).writesFailing(); !since.IsZero() {
+			writeText(w, 503, "degraded: writes failing since "+since.UTC().Format(time.RFC3339)+": "+reason)
+			return
+		}
 		writeText(w, 200, "ok")
 	})
 	registerControl(mux)
+	registerForget(mux, db, memdDir())
+	registerBackup(mux, db, memdDir())
 	registerResume(mux, db)
 	registerImport(mux)
 	mux.HandleFunc("GET /context", func(w http.ResponseWriter, r *http.Request) {
+		noteHookCall()
 		project := r.URL.Query().Get("project")
 		if project == "" {
 			writeText(w, 400, "Error: project is required")
@@ -79,9 +87,14 @@ func memdHandler(db *sql.DB) http.Handler {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(200)
-		w.Write(contextJSON(buildStartContextFor(db, project, r.URL.Query().Get("source"), r.URL.Query().Get("session_id"), time.Now())))
+		out := contextJSON(buildStartContextFor(db, project, r.URL.Query().Get("source"), r.URL.Query().Get("session_id"), time.Now()))
+		note := skippedNotice(memdDir())
+		if _, err := w.Write(withUserNotice(out, note)); err == nil && note != "" && http.NewResponseController(w).Flush() == nil {
+			skippedSaid(memdDir())
+		}
 	})
 	mux.HandleFunc("GET /by-file", func(w http.ResponseWriter, r *http.Request) {
+		noteHookCall()
 		path := r.URL.Query().Get("path")
 		if path == "" {
 			writeText(w, 400, "Error: path is required")
@@ -125,6 +138,7 @@ func memdHandler(db *sql.DB) http.Handler {
 		writeText(w, 200, out)
 	})
 	mux.HandleFunc("POST /tool/{name}", func(w http.ResponseWriter, r *http.Request) {
+		noteHookCall() // the MCP server runs only while the plugin is on
 		name := r.PathValue("name")
 		fn, ok := memdTools[name]
 		if !ok && name != "session_start_context" {
@@ -260,13 +274,14 @@ func byFileCtx(ctx context.Context, db *sql.DB, path, project string) (string, e
 // which would delete a newer daemon's socket if this path has been rebound since.
 type socketListener struct {
 	*net.UnixListener
-	path string
-	fi   os.FileInfo // the socket as bound, for os.SameFile
+	path     string
+	fi       os.FileInfo // the socket as bound, for os.SameFile
+	replaced atomic.Bool // the path was bound again (keepDaemonReachable): leave it
 }
 
 func (l *socketListener) Close() error {
 	err := l.UnixListener.Close()
-	if fi, serr := os.Lstat(l.path); serr == nil && os.SameFile(fi, l.fi) {
+	if fi, serr := os.Lstat(l.path); serr == nil && !l.replaced.Load() && os.SameFile(fi, l.fi) {
 		os.Remove(l.path)
 	}
 	return err
@@ -300,8 +315,18 @@ func listenSocket(path string) (net.Listener, error) {
 		}
 	}
 	old := syscall.Umask(0o177)
+	defer syscall.Umask(old)
+	ln, err := bindSocket(path)
+	if err != nil {
+		return nil, err
+	}
+	return ln, nil
+}
+
+// bindSocket binds path and sets mode 0600, without touching the umask: it is safe while
+// other goroutines create files, inside a directory only this user can enter.
+func bindSocket(path string) (*socketListener, error) {
 	ln, err := net.Listen("unix", path)
-	syscall.Umask(old)
 	if err != nil {
 		return nil, fmt.Errorf("listen %s: %w", path, err)
 	}

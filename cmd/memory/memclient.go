@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -56,7 +57,7 @@ func memRequest(method, sock, path string, budget time.Duration) (int, []byte, e
 	defer cancel()
 	cl := &http.Client{Transport: &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return (&net.Dialer{}).DialContext(ctx, "unix", sock)
+			return memdDial(ctx, sock)
 		},
 		DisableKeepAlives: true,
 	}}
@@ -242,6 +243,7 @@ func memContext(args []string) int {
 	}
 	ch := make(chan res, 1)
 	sock, pk, dir := memdSockPath(), memdProjectKey, memdProjectDir(in.Cwd)
+	connectBy := time.Now().Add(memContextConnectWait)
 	go func() {
 		q := "/context?project=" + url.QueryEscape(pk(dir)) + "&cwd=" + url.QueryEscape(dir)
 		if in.Source != "" {
@@ -250,13 +252,34 @@ func memContext(args []string) int {
 		if in.SessionID != "" {
 			q += "&session_id=" + url.QueryEscape(in.SessionID)
 		}
-		b, err := memGet(sock, q, memContextBudget)
-		ch <- res{b, err}
+		for {
+			status, b, err := memGetStatus(sock, q, memContextBudget)
+			var op *net.OpError
+			if errors.As(err, &op) && op.Op == "dial" && time.Now().Before(connectBy) {
+				time.Sleep(50 * time.Millisecond)
+				continue
+			}
+			if err == nil && status != http.StatusOK {
+				b = nil
+			}
+			ch <- res{b, err}
+			return
+		}
 	}()
 	t := time.NewTimer(memContextBudget)
 	defer t.Stop()
 	select {
 	case r := <-ch:
+		// A slow daemon is busy, not gone: say nothing for a timeout.
+		var ne net.Error
+		if r.err != nil && !(errors.As(r.err, &ne) && ne.Timeout()) {
+			if note := memdDownNotice(memdDir(), time.Now()); note != "" {
+				b, _ := json.Marshal(map[string]any{"systemMessage": note,
+					"hookSpecificOutput": map[string]string{"hookEventName": "SessionStart", "additionalContext": note}})
+				fmt.Println(string(b))
+				return 0
+			}
+		}
 		if r.err != nil || len(r.b) == 0 {
 			return empty()
 		}

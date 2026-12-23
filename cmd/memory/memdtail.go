@@ -250,6 +250,9 @@ func (t *memdTailer) commit(path string, f *memdTailFile, events []memdEvent, in
 		return 0, err
 	}
 	defer tx.Rollback()
+	if events, err = dropForgotten(tx, events); err != nil { // `memory forget`
+		return 0, err
+	}
 
 	t.impSessions = nil
 	newest := time.Time{}

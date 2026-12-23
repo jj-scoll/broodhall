@@ -29,6 +29,10 @@ const (
 
 // workStateAppend records one work_state row (a map of fields) for a named list.
 func workStateAppend(db *sql.DB, project, listName string, row map[string]any) error {
+	return workStateAppendFrom(db, project, listName, row, wsOrigin{})
+}
+
+func workStateAppendFrom(db *sql.DB, project, listName string, row map[string]any, from wsOrigin) error {
 	if listName == "" {
 		return errors.New("work_state: empty list name")
 	}
@@ -37,8 +41,8 @@ func workStateAppend(db *sql.DB, project, listName string, row map[string]any) e
 		return fmt.Errorf("work_state: encode row: %w", err)
 	}
 	return withWrite(func() error {
-		_, err := db.Exec(`INSERT INTO work_state (project, list_name, fields, created_at)
-			VALUES (?, ?, ?, CAST(? AS TIMESTAMP))`, project, listName, string(b), memdTS(time.Now()))
+		_, err := db.Exec(`INSERT INTO work_state (project, list_name, fields, created_at, session_id, tool_use_id, origin_project)
+			VALUES (?, ?, ?, CAST(? AS TIMESTAMP), ?, ?, ?)`, project, listName, string(b), memdTS(time.Now()), from.session, from.toolUse, from.project)
 		if err != nil {
 			return fmt.Errorf("work_state: append: %w", err)
 		}
@@ -313,7 +317,10 @@ func memWorkStateWrite(db *sql.DB, args map[string]any) (string, error) {
 	if userScope {
 		row = wsUserProject
 	}
-	if err := workStateAppend(db, row, list, fields); err != nil {
+	from := wsOrigin{project: project}
+	from.session, _ = args["_session_id"].(string)
+	from.toolUse, _ = args["_tool_use_id"].(string)
+	if err := workStateAppendFrom(db, row, list, fields, from); err != nil {
 		return "", err
 	}
 	if list == wsHandoffList {

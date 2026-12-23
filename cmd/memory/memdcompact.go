@@ -240,6 +240,9 @@ func storeCompaction(db *sql.DB, r *compactRecord, when time.Time) (bool, error)
 			return err
 		}
 		defer tx.Rollback()
+		if gone, err := forgottenSession(tx, r.SessionID); err != nil || gone {
+			return err
+		}
 		var n int
 		if err := tx.QueryRow(`SELECT count(*) FROM compactions WHERE capture_key = ?`, key).Scan(&n); err != nil {
 			return err

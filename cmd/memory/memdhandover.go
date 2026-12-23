@@ -15,7 +15,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -37,6 +36,7 @@ const (
 type memdInfo struct {
 	Version string `json:"version"`
 	PID     int    `json:"pid"`
+	Dir     string `json:"dir,omitempty"` // the state dir it serves
 }
 
 // handoverOutcome says what memdHandover did.
@@ -75,7 +75,7 @@ var (
 // The socket is mode 0600 in the user's runtime dir, so only that user reaches these.
 func registerControl(mux *http.ServeMux) {
 	mux.HandleFunc("GET /version", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, 200, memdInfo{Version: memdOwnVersion(), PID: os.Getpid()})
+		writeJSON(w, 200, memdInfo{Version: memdOwnVersion(), PID: os.Getpid(), Dir: memdDir()})
 	})
 	mux.HandleFunc("POST /shutdown", func(w http.ResponseWriter, r *http.Request) {
 		writeText(w, 202, "stopping")
@@ -175,7 +175,9 @@ func memdHandover(sock, own string, budget time.Duration) (handoverOutcome, stri
 
 // memdDaemonGone is true when nothing listens on sock and pid (when known) has exited.
 func memdDaemonGone(sock string, pid int) bool {
-	if c, err := net.DialTimeout("unix", sock, 200*time.Millisecond); err == nil {
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	if c, err := memdDial(ctx, sock); err == nil {
 		c.Close()
 		return false
 	}

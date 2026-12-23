@@ -45,7 +45,9 @@ func openMemdDB(dir string) (*sql.DB, error) {
 	if _, err := os.Stat(ext); err != nil {
 		return nil, fmt.Errorf("fts extension missing at %s (set MEMORY_EXT_DIR): %w", ext, err)
 	}
-	db, err := sql.Open("duckdb", filepath.Join(dir, "memory.duckdb"))
+	file := filepath.Join(dir, "memory.duckdb")
+	privateFiles(file)
+	db, err := sql.Open("duckdb", file)
 	if err != nil {
 		return nil, fmt.Errorf("open memory.duckdb: %w", err)
 	}
@@ -319,7 +321,10 @@ func memdMigrate(db *sql.DB) error {
 			return fmt.Errorf("backfill search index %s: %w", k.table, err)
 		}
 	}
-	return memdRawMigrate(db)
+	if err := memdRawMigrate(db); err != nil {
+		return err
+	}
+	return memdMigrateLifecycle(db)
 }
 
 // ftsSearch returns observation ids matching q, best score first. Minimal helper for

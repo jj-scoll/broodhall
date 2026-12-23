@@ -8,6 +8,14 @@ cannot reach them.
 Open `http://127.0.0.1:9495/` in a browser while the daemon runs. It is a web page served by
 the daemon itself, for browsing what memory has stored. If the port is busy, the daemon logs `memory ui: not serving` and continues.
 
+The page has no login. On Linux the daemon looks up which user owns each connection and
+answers only the user it runs as, and root. Programs running as you can read it, as they can
+read the database files. **On macOS there is no such check: other users of the same Mac can
+read everything the page shows while the daemon runs.** On WSL, connections that Linux cannot
+attribute to a user, such as those from a Windows browser, are answered. Where `/proc/net/tcp` and
+`/proc/net/tcp6` cannot be read (some containers and hardened kernels), there is no check
+either: everyone who can reach the port is answered, and the daemon log says so.
+
 The page works offline: it loads no fonts, scripts or images from the network. It follows your
 system light or dark setting, and the Theme button in the header switches between system, light
 and dark. It is read-only, and every stored string is shown as plain text.
@@ -58,8 +66,13 @@ extension. A query that merely mentions one of those words in a
 string is refused too. Anything refused fails with `memory quack is read-only: statement
 refused`.
 
-The token keeps other programs on your machine from reading the database. Do not copy it into
-scripts that you share. If the file is deleted or has the wrong permissions, the daemon
+The daemon also switches off DuckDB's external access once it has started, so a query cannot
+read other files or URLs even if it gets past the word check. The database files are readable
+by your user only.
+
+Without the token, other programs cannot read the database through Quack. It does not protect
+against programs running as you, which can read the token, the database files and the UI. Do
+not copy it into scripts that you share. If the file is deleted or has the wrong permissions, the daemon
 makes a new one at its next start.
 
 If the port is busy, or the extension cannot load, the daemon logs `memory quack: not
