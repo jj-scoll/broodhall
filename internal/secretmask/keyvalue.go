@@ -50,6 +50,9 @@ var (
 	onlyTagRE = regexp.MustCompile(`^\[[a-z0-9-]+:[0-9a-f]{6}\]$`)
 	// leadingTagRE is a value that was masked already.
 	leadingTagRE = regexp.MustCompile(`^\[[a-z0-9-]+:[0-9a-f]{6}\]`)
+	// maskedRE is a tag of an earlier pass with nothing after it but closing quotes, brackets and
+	// the like. This pass writes no [secret:...] tag before it looks for values.
+	maskedRE = regexp.MustCompile(`^\[secret:[0-9a-f]{6}\][^\pL\pN]*$`)
 	// urlCredRE is scheme://user:PASS@ and scheme://:PASS@ (group 2 is the password). The
 	// user and password stop at "/" and "@", so a port (host:8080/x) or a path (/a:b@c) is no
 	// credential, and a URL with no password never matches.
@@ -80,7 +83,7 @@ func (x Masker) mask(s string, narrow bool) string {
 
 // valueSpans is what the key walk and the added rules mark in s.
 func (x Masker) valueSpans(s string, narrow bool) []Span {
-	spans := slices.Concat(escapedSpans(s), headerSpans(s), argFlagSpans(s))
+	spans := slices.Concat(escapedSpans(s), headerSpans(s), argFlagSpans(s), sourceSpans(s))
 	at := 0
 	for _, l := range strings.Split(s, "\n") {
 		if !narrow || !goTestLineRE.MatchString(l) {
@@ -265,6 +268,9 @@ func (x Masker) keySpans(line string, narrow bool) (out []Span) {
 				continue
 			}
 		}
+		if shellQuote(rest) > 0 {
+			continue // no value yet, just a quote: stringTexts undoes it and the value is found there
+		}
 		if q := rest[:min(1, len(rest))]; q == `"` || q == "'" {
 			if end := closingQuote(rest); end > 0 {
 				if v := rest[1:end]; maskable(v) {
@@ -425,7 +431,7 @@ func maskable(v string) bool {
 	case "", "true", "false", "null", "none", "~", "[", "|", ">":
 		return false
 	}
-	return !strings.HasPrefix(v, "{") && !onlyTagRE.MatchString(v)
+	return !strings.HasPrefix(v, "{") && !onlyTagRE.MatchString(v) && !maskedRE.MatchString(v)
 }
 
 // closingQuote is the index of the quote that closes s[0], or -1. Backslash escapes count
@@ -450,7 +456,7 @@ var (
 	namedTagRE = regexp.MustCompile(`(?:^|([A-Za-z0-9_.-]+))[=:]+\[[a-z0-9-]+:[0-9a-f]{6}\]$`)
 	// argPairRE is a flag and its value as two strings of an array: "--api-key", "value".
 	argPairRE = regexp.MustCompile(`("(--?[A-Za-z][A-Za-z0-9_.-]*)"\s*,\s*")((?:[^"\\\n]|\\.)*)"`)
-	// secretFlagRE is a normalized flag name whose value is a credential.
+	// secretFlagRE is a normalized flag or variable name whose value is a credential.
 	secretFlagRE = regexp.MustCompile(`(?:^|_)(?:TOKEN|SECRET|PASSWORD|PASSWD|PASS|CREDENTIALS?|APIKEY|(?:API|ACCESS|SECRET|PRIVATE|AUTH)_KEY)$`)
 	// spaceFlagRE is a flag and its value as two words: --token value.
 	spaceFlagRE = regexp.MustCompile(`(?:^|[\s"'])(--[A-Za-z][A-Za-z0-9_-]*)[ \t]+([^\s"'\\;|&<>()]+)`)
@@ -467,7 +473,10 @@ var (
 	// escapedPairRE is \"name\": \" or \"--flag\", \" up to the value: 1 the backslashes of the
 	// opening quote, 2 the name, 3 the separator.
 	escapedPairRE = regexp.MustCompile(`(\\+)"([A-Za-z0-9_.-]+)\\+"[ \t]*([:,])[ \t]*\\+"(?:(?i:bearer|basic|token|apikey|bot) +)?`)
-	headerNameRE  = regexp.MustCompile(`(?i)^(?:(?:proxy-)?authorization|(?:set-)?cookie)$`)
+	// subscriptRE and envCallRE go up to the quote that opens the value: 1 the name.
+	subscriptRE  = regexp.MustCompile(`\[["']([A-Za-z0-9_.-]+)["']\][ \t]*=[ \t]*["']`)
+	envCallRE    = regexp.MustCompile(`(?:env|Env|ENV)[A-Za-z.]*\([ \t]*["']([A-Za-z0-9_.-]+)["'][ \t]*,[ \t]*["']`)
+	headerNameRE = regexp.MustCompile(`(?i)^(?:(?:proxy-)?authorization|(?:set-)?cookie)$`)
 )
 
 // authSpans is the credential of each Authorization or X-Api-Key header, without the scheme
@@ -581,11 +590,36 @@ func argFlagSpans(s string) (out []Span) {
 	if !strings.Contains(s, "-") {
 		return nil
 	}
-	secretFlag := func(flag string) bool { return secretFlagRE.MatchString(strings.TrimLeft(normKey(flag), "_")) }
-	out = groupSpans(spaceFlagRE, s, secretFlag)
+	out = groupSpans(spaceFlagRE, s, isCredentialName)
 	for _, m := range argPairRE.FindAllStringSubmatchIndex(s, -1) {
-		if v := s[m[6]:m[7]]; secretFlag(s[m[4]:m[5]]) && maskable(v) && !placeholder(v) {
+		if v := s[m[6]:m[7]]; isCredentialName(s[m[4]:m[5]]) && maskable(v) && !placeholder(v) {
 			out = append(out, secretSpan(m[6], m[7]))
+		}
+	}
+	return out
+}
+
+// isCredentialName: --api-key, DB_PASSWORD, authToken, ... but not SECRET_ARN or TOKEN_LIMIT.
+func isCredentialName(name string) bool {
+	return secretFlagRE.MatchString(strings.TrimLeft(normKey(name), "_"))
+}
+
+// sourceSpans is the quoted value that source code gives a credential's name: x["NAME"] = "value", and
+// the second argument of a call about the environment, setenv("NAME", "value") or
+// getenv("NAME", "default").
+func sourceSpans(s string) (out []Span) {
+	for _, re := range []*regexp.Regexp{subscriptRE, envCallRE} {
+		for _, m := range re.FindAllStringSubmatchIndex(s, -1) {
+			// The value ends at its closing quote, or with the line when nothing closes it.
+			line, _, _ := strings.Cut(s[m[1]-1:], "\n")
+			end := closingQuote(line)
+			if end < 0 {
+				end = len(line)
+			}
+			v := line[1:end]
+			if isCredentialName(s[m[2]:m[3]]) && maskable(v) && !placeholder(v) {
+				out = append(out, secretSpan(m[1], m[1]+len(v)))
+			}
 		}
 	}
 	return out
