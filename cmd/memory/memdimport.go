@@ -337,6 +337,7 @@ func (m *memdImporter) importFile(ctx context.Context, w importWork) (added int,
 	defer fh.Close()
 	br := bufio.NewReaderSize(io.NewSectionReader(fh, w.start, w.limit-w.start), 1<<20)
 	w.st.forkKnown = w.start > 0
+	memdLatchOff(w.path, w.start, &w.st)
 	f := &memdTailFile{st: w.st, known: true, resumed: true, offset: w.start, inode: w.inode, size: w.limit}
 	pos := w.start // end of the last whole line read
 	chunkFrom := pos

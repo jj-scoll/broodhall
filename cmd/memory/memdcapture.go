@@ -9,20 +9,28 @@ package main
 //     only the path. The file list is guardrails' (cmd/guardrails/secretfiles).
 //   - A Bash command whose output is a credential (gh auth token, kubectl get secret, ...)
 //     keeps its input but not its output.
-//   - A call made in a directory listed in capture_exclude_dirs, or any call when
+//   - A call made in a directory listed in capture_names_only_dirs, or any call when
 //     capture_tools is off, keeps the tool name and whether it errored, nothing else, and is
 //     not queued for an observation.
+//   - A session that runs in a directory listed in capture_exclude_dirs stores nothing from
+//     then on (memdLatchOff): no prompt, reply, tool call, usage, summary or handoff.
 //
 // The stored row and the observer payload are both built from the same event, so a rule
 // applied here holds for both. captureToolCall is the one entry point for other readers of
 // transcripts (the history import).
 
 import (
+	"bufio"
+	"bytes"
+	"database/sql"
 	"encoding/json"
+	"fmt"
+	"io"
 	"log"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/jj-scoll/broodhall/cmd/guardrails/secretfiles"
@@ -38,10 +46,14 @@ const (
 // captureSettings is the capture configuration. Home is the home directory that ~ and $HOME
 // mean in a path.
 type captureSettings struct {
-	Tools       bool
-	ExcludeDirs []string // absolute, cleaned
-	Home        string
+	Tools         bool
+	ExcludeDirs   []string // nothing is stored or sent; absolute, cleaned
+	NamesOnlyDirs []string // tool calls keep their name only; absolute, cleaned
+	Home          string
 }
+
+// off reports whether nothing at all is to be stored for work done in cwd.
+func (c captureSettings) off(cwd string) bool { return captureUnder(c.ExcludeDirs, cwd) }
 
 // captureCfg is the configuration in force; memdServe loads it before the tailer starts.
 var captureCfg = defaultCaptureSettings()
@@ -108,7 +120,7 @@ func captureToolCall(cfg captureSettings, cwd, tool, inputJSON, output string, e
 // captureFor decides what to keep of a tool call from its working directory, tool name and raw
 // input JSON.
 func captureFor(cfg captureSettings, cwd, tool, inputJSON string) captureDecision {
-	if !cfg.Tools || captureExcluded(cfg, cwd) {
+	if !cfg.Tools || captureUnder(cfg.NamesOnlyDirs, cwd) || cfg.off(cwd) {
 		return captureDecision{mode: captureNameOnly}
 	}
 	var in map[string]any
@@ -143,15 +155,16 @@ func captureFor(cfg captureSettings, cwd, tool, inputJSON string) captureDecisio
 	return captureDecision{}
 }
 
-// captureExcluded reports whether cwd is, or is inside, an excluded directory.
-func captureExcluded(cfg captureSettings, cwd string) bool {
-	if cwd == "" || len(cfg.ExcludeDirs) == 0 {
+// captureUnder reports whether cwd is, or is inside, one of dirs, as written or with
+// symlinks followed (also for a cwd that no longer exists under a symlinked directory).
+func captureUnder(dirs []string, cwd string) bool {
+	if cwd == "" || len(dirs) == 0 {
 		return false
 	}
 	c := filepath.Clean(cwd)
-	cands := []string{c, evalBest(c)}
-	for _, d := range cfg.ExcludeDirs {
-		for _, dd := range []string{d, evalBest(d)} {
+	cands := []string{c, resolveForCompare(c, "/")}
+	for _, d := range dirs {
+		for _, dd := range []string{d, resolveForCompare(d, "/")} {
 			for _, cc := range cands {
 				if cc == dd || strings.HasPrefix(cc, strings.TrimSuffix(dd, "/")+"/") {
 					return true
@@ -160,6 +173,172 @@ func captureExcluded(cfg captureSettings, cwd string) bool {
 		}
 	}
 	return false
+}
+
+// memdRanOff reads the whole lines of a transcript in [from, upto), to the end when upto is
+// negative, and reports whether any ran in an excluded directory, and how far it read.
+func memdRanOff(cfg captureSettings, path string, from, upto int64) (off bool, end int64) {
+	fh, err := os.Open(path)
+	if err != nil {
+		return false, from
+	}
+	defer fh.Close()
+	fi, err := fh.Stat()
+	if err != nil {
+		return false, from
+	}
+	if fi.Size() < from {
+		from = 0 // rewritten
+	}
+	if upto < 0 {
+		upto = fi.Size()
+	}
+	br := bufio.NewReader(io.NewSectionReader(fh, from, upto-from))
+	end = from
+	last := ""
+	for {
+		line, err := br.ReadBytes('\n')
+		if err != nil {
+			return false, end // a partial line is read again next time
+		}
+		end += int64(len(line))
+		var l struct {
+			Cwd string `json:"cwd"`
+		}
+		if json.Unmarshal(line, &l) != nil || l.Cwd == last {
+			continue
+		}
+		if last = l.Cwd; cfg.off(l.Cwd) {
+			return true, end
+		}
+	}
+}
+
+// memdLatchOff sets st.Off when the part of a transcript before offset from, which the caller
+// will not parse, or the session a subagent transcript belongs to, ran in an excluded
+// directory. parseMemdLines latches it for the lines it does parse.
+func memdLatchOff(path string, from int64, st *memdFileState) {
+	if st.Off || len(captureCfg.ExcludeDirs) == 0 {
+		return
+	}
+	if !st.offChecked && from > 0 {
+		st.Off, _ = memdRanOff(captureCfg, path, 0, from)
+	}
+	st.offChecked = true
+	if i := strings.Index(path, "/subagents/"); i >= 0 && !st.Off {
+		st.Off, st.parentRead = memdRanOff(captureCfg, path[:i]+".jsonl", st.parentRead, -1)
+	}
+}
+
+// memdSessionOff reports whether work already stored for a session is now off: the directory
+// was listed after it was queued. It reads the session's transcripts, and the session row's
+// directory only when one of its own is missing or none is known, since a subagent's transcript
+// read first names that directory. A subagent's transcript counts only against the tool calls
+// it holds, named by toolUseID. While any transcript is missing, a call that the session's own
+// do not hold is off.
+func memdSessionOff(db *sql.DB, sessionID, toolUseID string) (bool, error) {
+	if len(captureCfg.ExcludeDirs) == 0 {
+		return false, nil
+	}
+	cwd, own, subs, err := memdSessionFiles(db, sessionID)
+	if err != nil {
+		return false, fmt.Errorf("excluded session check: %w", err)
+	}
+	read, missing := false, false
+	for _, path := range own {
+		f, err := os.Open(path)
+		if err != nil {
+			missing = true
+			continue
+		}
+		f.Close()
+		read = true
+		if off, _ := memdRanOff(captureCfg, path, 0, -1); off {
+			return true, nil
+		}
+	}
+	if (!read || missing) && captureCfg.off(cwd) {
+		return true, nil
+	}
+	traced := false
+	for _, path := range subs {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			missing = true
+			continue
+		}
+		if toolUseID == "" || !bytes.Contains(b, []byte(`"`+toolUseID+`"`)) {
+			continue
+		}
+		if off, _ := memdRanOff(captureCfg, path, 0, -1); off {
+			return true, nil
+		}
+		traced = true
+	}
+	if toolUseID == "" || !missing || traced {
+		return false, nil
+	}
+	return !slices.ContainsFunc(own, func(path string) bool { return memdMadeCall(path, toolUseID) }), nil
+}
+
+// memdSessionFiles returns a session row's directory and the transcripts read for it.
+func memdSessionFiles(db *sql.DB, sessionID string) (cwd string, own, subs []string, err error) {
+	rows, err := db.Query(`SELECT cwd, '' FROM sessions WHERE session_id = $1
+		UNION ALL SELECT '', path FROM transcript_offsets WHERE session_id = $1`, sessionID)
+	if err != nil {
+		return "", nil, nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var c, path string
+		if err := rows.Scan(&c, &path); err != nil {
+			return "", nil, nil, err
+		}
+		switch {
+		case path == "":
+			cwd = c
+		case strings.Contains(path, "/subagents/"):
+			subs = append(subs, path)
+		default:
+			own = append(own, path)
+		}
+	}
+	return cwd, own, subs, rows.Err()
+}
+
+// memdMadeCall reports whether the transcript at path holds the tool call itself, not a
+// progress line that repeats a subagent's.
+func memdMadeCall(path, toolUseID string) bool {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	for line := range bytes.Lines(b) {
+		var l struct {
+			Message struct {
+				Content []struct{ Type, ID string }
+			}
+		}
+		if !bytes.Contains(line, []byte(toolUseID)) || json.Unmarshal(line, &l) != nil {
+			continue
+		}
+		for _, c := range l.Message.Content {
+			if c.Type == "tool_use" && c.ID == toolUseID {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// memdUnlessOff refuses a tool that writes, when it is called from an excluded directory.
+func memdUnlessOff(fn func(*sql.DB, map[string]any) (string, error)) func(*sql.DB, map[string]any) (string, error) {
+	return func(db *sql.DB, args map[string]any) (string, error) {
+		if captureCfg.off(wsCwd(args)) {
+			return "Error: this directory is in capture_exclude_dirs, so memory stores nothing from it", nil
+		}
+		return fn(db, args)
+	}
 }
 
 // evalBest follows symlinks when the path exists and returns it cleaned otherwise.
@@ -297,56 +476,59 @@ var credCommandRE = regexp.MustCompile(`(?i)(?:^|[\s;&|(` + "`" + `])(?:` + stri
 	`security\b.*\bfind-(?:generic|internet)-password\b.*\s-\w*w`,
 }, "|") + `)`)
 
-// loadCaptureSettings reads capture_tools (bool) and capture_exclude_dirs (a comma-separated
-// string or a list) from the settings file, then lets MEMORY_CAPTURE_TOOLS (0/false/no/off or
-// 1/true/yes/on) and MEMORY_CAPTURE_EXCLUDE_DIRS (a :-separated list) override them. A missing
-// or unparsable file, or a value of the wrong type, keeps the default: capture everything, no
-// excluded directories. A relative directory is ignored.
+// loadCaptureSettings reads capture_tools (bool), capture_exclude_dirs and
+// capture_names_only_dirs (each a comma-separated string or a list) from the settings file,
+// then lets MEMORY_CAPTURE_TOOLS (0/false/no/off or 1/true/yes/on),
+// MEMORY_CAPTURE_EXCLUDE_DIRS and MEMORY_CAPTURE_NAMES_ONLY_DIRS (:-separated lists) override
+// them. A missing or unparsable file, or a value of the wrong type, keeps the default: capture
+// everything. A relative directory is ignored.
 func loadCaptureSettings(path string) captureSettings {
 	c := defaultCaptureSettings()
-	var dirs []string
+	var file map[string]any
 	if b, err := os.ReadFile(path); err == nil {
-		var s map[string]any
-		if err := json.Unmarshal(b, &s); err != nil {
+		if err := json.Unmarshal(b, &file); err != nil {
 			log.Printf("memory: capture settings: %s: %v; using defaults", path, err)
-		} else {
-			if v, ok := captureBool(s["capture_tools"]); ok {
-				c.Tools = v
-			}
-			switch v := s["capture_exclude_dirs"].(type) {
-			case string:
-				dirs = strings.Split(v, ",")
-			case []any:
-				for _, x := range v {
-					if s, ok := x.(string); ok {
-						dirs = append(dirs, s)
-					}
-				}
-			}
+			file = nil
 		}
 	} else if !os.IsNotExist(err) {
 		log.Printf("memory: capture settings: %v; using defaults", err)
 	}
+	if v, ok := captureBool(file["capture_tools"]); ok {
+		c.Tools = v
+	}
 	if v, ok := captureBool(os.Getenv("MEMORY_CAPTURE_TOOLS")); ok {
 		c.Tools = v
 	}
-	if v := os.Getenv("MEMORY_CAPTURE_EXCLUDE_DIRS"); v != "" {
-		dirs = strings.Split(v, ":")
+	c.ExcludeDirs = captureDirs(c.Home, file["capture_exclude_dirs"], os.Getenv("MEMORY_CAPTURE_EXCLUDE_DIRS"))
+	c.NamesOnlyDirs = captureDirs(c.Home, file["capture_names_only_dirs"], os.Getenv("MEMORY_CAPTURE_NAMES_ONLY_DIRS"))
+	return c
+}
+
+// captureDirs is one directory list: env (:-separated) when set, else the settings value.
+func captureDirs(home string, v any, env string) (out []string) {
+	var dirs []string
+	switch v := v.(type) {
+	case string:
+		dirs = strings.Split(v, ",")
+	case []any:
+		for _, x := range v {
+			if s, ok := x.(string); ok {
+				dirs = append(dirs, s)
+			}
+		}
+	}
+	if env != "" {
+		dirs = strings.Split(env, ":")
 	}
 	for _, d := range dirs {
-		d = strings.TrimSpace(d)
-		if d == "~" {
-			d = c.Home
-		} else if rest, ok := strings.CutPrefix(d, "~/"); ok {
-			d = filepath.Join(c.Home, rest)
-		}
+		d = expandHome(strings.TrimSpace(d), home)
 		if filepath.IsAbs(d) {
-			c.ExcludeDirs = append(c.ExcludeDirs, filepath.Clean(d))
+			out = append(out, filepath.Clean(d))
 		} else if d != "" {
-			log.Printf("memory: capture settings: excluded directory %q ignored: not an absolute path", d)
+			log.Printf("memory: capture settings: directory %q ignored: not an absolute path", d)
 		}
 	}
-	return c
+	return out
 }
 
 // captureBool reads a bool setting from a JSON bool or a string such as "false" or "0".

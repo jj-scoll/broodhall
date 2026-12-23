@@ -162,9 +162,9 @@ func TestCaptureCredentialCommands(t *testing.T) {
 	}
 }
 
-func TestCaptureExcludedDirs(t *testing.T) {
+func TestCaptureNamesOnlyDirs(t *testing.T) {
 	cfg := capCfg()
-	cfg.ExcludeDirs = []string{"/work/private", "/home/u/clients"}
+	cfg.NamesOnlyDirs = []string{"/work/private", "/home/u/clients"}
 	for _, tc := range []struct {
 		cwd  string
 		name bool
@@ -262,7 +262,7 @@ func TestLoadCaptureSettings(t *testing.T) {
 func TestCaptureInParser(t *testing.T) {
 	old := captureCfg
 	defer func() { captureCfg = old }()
-	captureCfg = captureSettings{Tools: true, Home: capHome, ExcludeDirs: []string{"/work/private"}}
+	captureCfg = captureSettings{Tools: true, Home: capHome, NamesOnlyDirs: []string{"/work/private"}}
 
 	line := func(s string) []byte { return []byte(s) }
 	use := func(id, cwd, name, input string) []byte {

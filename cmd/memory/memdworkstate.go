@@ -119,6 +119,9 @@ func workStateFoldRows(db *sql.DB, project string) (map[string]*wsList, error) {
 		if err := rows.Scan(&name, &raw, &at); err != nil {
 			return nil, fmt.Errorf("work_state: scan: %w", err)
 		}
+		// Rows written before names were masked fold into the list their name masks to, so the
+		// name as written still reads and closes them.
+		name = memdRedactName(name)
 		var fields map[string]any
 		if err := json.Unmarshal([]byte(raw), &fields); err != nil {
 			return nil, fmt.Errorf("work_state: decode row in %q: %w", name, err)
@@ -245,16 +248,20 @@ func wsFields(v any) (map[string]any, string) {
 		case int64:
 			x = float64(t)
 		}
+		name := memdRedactName(k)
 		switch t := x.(type) {
 		case nil, bool:
-			out[k] = t
+			out[name] = t
 		case string:
-			out[k] = memdRedact(t)
+			out[name] = memdRedactPair(k, t)
 		case float64:
 			if math.IsNaN(t) || math.IsInf(t, 0) || (t == math.Trunc(t) && math.Abs(t) > 1<<53-1) {
 				return nil, fmt.Sprintf("Error: fields[%q] must be a safe finite number", k)
 			}
-			out[k] = t
+			out[name] = t
+			if n := strconv.FormatFloat(t, 'f', -1, 64); memdRedactPair(k, n) != n {
+				out[name] = memdRedactPair(k, n)
+			}
 		default:
 			return nil, fmt.Sprintf("Error: fields[%q] must be a string, number, boolean or null", k)
 		}
@@ -269,7 +276,7 @@ func memWorkStateWrite(db *sql.DB, args map[string]any) (string, error) {
 	if list == "" || utf16Len(list) > wsMaxListName {
 		return fmt.Sprintf("Error: list must be a non-empty string of at most %d characters", wsMaxListName), nil
 	}
-	list = wsCanonList(list)
+	list = memdRedactName(wsCanonList(list))
 	fields, bad := wsFields(args["fields"])
 	if bad != "" {
 		return bad, nil
@@ -329,7 +336,7 @@ func memWorkStateRead(db *sql.DB, args map[string]any) (string, error) {
 }
 
 func memWorkStateReadAt(db *sql.DB, args map[string]any, now time.Time) (string, error) {
-	list := qStr(args, "list")
+	list := memdRedactName(qStr(args, "list"))
 	closed, _ := args["includeClosed"].(bool)
 	cwd := wsCwd(args)
 	if cwd == "" {

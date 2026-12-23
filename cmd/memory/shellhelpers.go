@@ -2,12 +2,8 @@ package main
 
 import (
 	"path"
-	"regexp"
 	"strings"
 )
-
-// camelRE splits camelCase key names at the lower-to-upper boundary.
-var camelRE = regexp.MustCompile(`([a-z0-9])([A-Z])`)
 
 // wrapperArgFlags are the sudo flags that take a separate argument.
 var wrapperArgFlags = map[string]bool{"-u": true, "-g": true, "-h": true, "-p": true, "-C": true, "-D": true, "-R": true, "-T": true, "-U": true}

@@ -17,7 +17,8 @@ starts.
   "skip_bash_patterns": "^(ls|pwd)( |$)",
   "handoff_max_age_hours": 72,
   "capture_tools": true,
-  "capture_exclude_dirs": "~/clients,/work/private"
+  "capture_exclude_dirs": "~/clients,/work/private",
+  "capture_names_only_dirs": "~/work"
 }
 ```
 
@@ -27,7 +28,8 @@ starts.
 | `skip_bash_patterns` | string, one regular expression | empty | Bash and PowerShell commands that match are skipped. The command is matched with its spaces collapsed. A pattern that does not compile is ignored, with a line in the daemon log. |
 | `handoff_max_age_hours` | number above 0 | `168` (7 days) | How old a handoff can be and still show at session start. |
 | `capture_tools` | boolean | `true` | Set to `false` to keep only each tool's name, and whether it errored, in every session. No tool input or output is stored or sent, and those calls get no notes. Prompts are still kept. |
-| `capture_exclude_dirs` | string, comma-separated, or a list | empty | Directories (absolute, `~` allowed). A session that runs in one of them, or under it, keeps only the tool name and the error flag of each call, like `capture_tools: false`. Prompts are still kept, masked. A relative path is ignored. |
+| `capture_exclude_dirs` | string, comma-separated, or a list | empty | Directories (absolute, `~` allowed). A session that runs in one of them, or under it, stores nothing from then on: no prompts, replies, tool calls, summaries or handoffs, and nothing is sent to the model. Write an absolute path or `~/...`. A relative path or `$HOME/...` is ignored, and a settings file that is not valid JSON is ignored as a whole: nothing is excluded then, and only the daemon log says so. See [Directory levels](privacy.md#directory-levels). |
+| `capture_names_only_dirs` | string, comma-separated, or a list | empty | Directories. A tool call made in one of them, or under it, keeps only the tool name and the error flag, like `capture_tools: false`. Prompts, replies and summaries are still kept, masked. |
 
 ## Environment variables
 
@@ -37,6 +39,7 @@ starts.
 | `MEMORY_EXT_DIR` | `<state directory>/ext` | Where the daemon finds the DuckDB extensions `fts`, `httpfs` and `quack`. The launcher sets this to the extensions that came with the download, so you rarely set it. |
 | `MEMORY_CAPTURE_TOOLS` | unset | `0`, `false`, `no` or `off` turns `capture_tools` off; `1`, `true`, `yes` or `on` turns it on. Overrides the settings file. |
 | `MEMORY_CAPTURE_EXCLUDE_DIRS` | unset | A `:`-separated list of directories, as `capture_exclude_dirs`. Replaces the settings file's list. |
+| `MEMORY_CAPTURE_NAMES_ONLY_DIRS` | unset | A `:`-separated list of directories, as `capture_names_only_dirs`. Replaces the settings file's list. |
 | `MEMORY_SETTINGS` | `~/.config/memory/settings.json` | Path of the settings file. |
 | `MEMORY_LOOKUP_SHELL` | unset | Set to `1` to run the lookup before `Bash`, `Grep` and `Glob` too. It then needs the hook matcher to include them; the plugin's matcher is <code>Edit&#124;Write&#124;NotebookEdit</code>, so on its own this has no effect. |
 | `MEMORY_OBSERVER_CONFIG_DIR` | unset | The Claude config directory (account) the observer and summary calls run as. Unset, they run as the account that started the daemon. Set it when you have several accounts and want every note written through one of them. |

@@ -35,8 +35,8 @@ var memdTools = map[string]func(db *sql.DB, args map[string]any) (string, error)
 	"get_tool_uses":    memGetToolUses,
 	"read_session":     memReadSession,
 	"work_state_read":  memWorkStateRead,
-	"work_state_write": memWorkStateWrite,
-	"save_memory":      memSaveMemory,
+	"work_state_write": memdUnlessOff(memWorkStateWrite),
+	"save_memory":      memdUnlessOff(memSaveMemory),
 }
 
 // memdHandler serves the daemon's socket API:

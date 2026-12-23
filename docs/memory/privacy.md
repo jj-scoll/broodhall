@@ -71,13 +71,38 @@ a pattern that skips matching Bash commands, in [Options](options.md).
 ## What is masked
 
 Redaction runs when a transcript line is read, before anything is stored, and again before
-the payload is built. It replaces secret-shaped strings, such as API keys and tokens, and the
-value after a secret-looking key, such as `password=...` or `token: ...`, with a tag. The
-same input always gets the same tag, and masking twice changes nothing more.
+the payload is built. It replaces secret-shaped strings, such as API keys and tokens, the
+password in a URL (`postgres://user:password@host`), and the value after a secret-looking
+key, such as `password=...` or `token: ...`, with a tag. The same input always gets the same
+tag. A value that follows `--password=` or a query parameter is masked past `&` and quotes,
+unless a closing quote or JSON shows where it ends, so more than the secret can be masked. An
+unquoted value ends at the first space. JSON held as text (`\"password\": \"...\"`) is masked too.
+
+Some rules are narrower:
+
+- The credential of an `Authorization` or `X-Api-Key` header is masked, keeping the scheme
+  word, when it is a whole quoted string after a scheme word, or has 8 or more characters with
+  a digit. An `Authorization` credential that ends in `:` is not masked.
+- `--token value` on a command line and `Cookie` values need 8 or more characters with both
+  letters and digits.
+- `..._PAT` and `..._BOT` variables need 16 or more characters with both letters and digits.
+- A flag ending in `-version` or `-limit` is left alone only when its value is a plain number
+  or version.
+
+The masker is the one [guardrails](../guardrails/secret-files.md) uses, with the same rules,
+including those taken from gitleaks. Rows stored by an earlier version were masked with fewer
+rules and are not masked again: an upgrade does not rewrite what is already in the database.
 
 User prompts, Claude's replies, tool inputs, tool outputs and text saved by `save_memory` or
 `work_state_write` all pass through it. Calls described in [What is never kept](#what-is-never-kept) lose their
 content first, then what is left is masked.
+
+`work_state_write` takes keys and values apart, so it masks them together: under a
+secret-looking key the whole value is one tag, numbers included. Under `auth`, `api`, `key`
+or `token`, a value of three words or more is read as text and masked like any other. Key
+and list names are masked too when they hold a secret pattern, or a `key=value` whose value
+looks like a secret. Names such as `api:v2` or `sort_key` stay as written. A short ordinary value under such a
+key (`{"auth": "done"}`) is masked as well.
 
 ## What is never kept
 
@@ -102,8 +127,11 @@ anything is stored, so the stored row and the text sent to Claude are the same.
   `az account get-access-token`, `op read`, `vault read`, `vault kv get` and
   `security find-generic-password -w`.
 - **Excluded directories.** A session that runs in a directory listed in
-  `capture_exclude_dirs` (or in a directory under it) keeps only the tool name of each
-  call, and whether it errored. Your prompts there are still kept, masked as usual.
+  `capture_exclude_dirs` (or in a directory under it) stores nothing from that point on. See
+  [Directory levels](#directory-levels).
+- **Names-only directories.** A tool call made in a directory listed in
+  `capture_names_only_dirs` keeps only the tool name, and whether it errored. Prompts,
+  replies and summaries are still kept, masked as usual.
 - **`capture_tools` off.** Every call in every session keeps only the tool name and
   whether it errored. Prompts are still kept.
 
@@ -119,10 +147,52 @@ The check reads the text of the command. It finds a file named in the command, a
 or the file read by a program you wrote earlier. It errs towards dropping: a command that
 only mentions `.env` in a commit message loses its output too.
 
+## Directory levels
+
+| Level | How to set it | Stored | Sent to the model |
+| --- | --- | --- | --- |
+| full | do not list the directory | everything above, masked | as in [What is sent](#what-is-sent) |
+| names | `capture_names_only_dirs` | prompts, replies and summaries, masked; tool names and error flags | prompts, for the session summary |
+| off | `capture_exclude_dirs` | nothing | nothing |
+
+A directory in both lists is off. Each setting covers the directories under it, matches with
+symlinks followed, and ignores a trailing slash. `~/clients` does not cover `~/clients-old`.
+
+Off covers live capture, `memory import`, subagents, compaction summaries, token usage, and
+`save_memory` and `work_state_write` (handoffs included) from a project in such a directory,
+which are refused.
+
+A session that changes directory into an excluded one stores nothing from then on, also after
+it leaves again. What it stored before stays.
+
+What off does not do:
+
+- It goes by the directory the session runs in, not by the files it touches. A session
+  elsewhere that reads a file under `~/clients` is captured as usual.
+- `save_memory` and `work_state_write` are checked by the project directory alone. A session
+  started elsewhere that later moves into an excluded directory can still call them.
+- It removes nothing that is already stored. Earlier rows can still show at session start and
+  in search. Tool calls and summaries still waiting to be processed are dropped. That also
+  covers work queued in an allowed directory when the same session later moves into an
+  excluded one. A subagent that ran in an excluded directory takes only its own work with it. If a
+  transcript of the session or of its subagents has been deleted, a waiting tool call that the
+  session's remaining transcripts do not hold is dropped too.
+- It is applied when a transcript is read. If you remove a directory from the list,
+  `memory import` can store its past sessions from the transcripts.
+- If the `memory` program is not installed yet or fails, the hook launcher still saves a
+  compaction summary to `compactions/` (see [What is sent](#what-is-sent)). The daemon
+  deletes it without storing it.
+- The database still records each transcript file's path and how far it has been read.
+
+Before this version, `capture_exclude_dirs` did what `capture_names_only_dirs` does now. To
+keep the old behaviour, move your directories to the new setting.
+
 ## What redaction does not do
 
 It matches patterns. It is not a data-loss filter.
 
+- A token that is part of a URL path (`https://host/hooks/<token>`) is not found, unless it
+  has a shape of its own: it looks like any other path.
 - It does not find personal data such as names, addresses or customer records. For those,
   see the PII guard in [guardrails](../guardrails/pii.md), which is a separate plugin.
 - An unquoted value after a secret key is masked up to the first space. A passphrase of
@@ -136,7 +206,8 @@ It matches patterns. It is not a data-loss filter.
 ## How to send less
 
 - Skip a tool or a Bash pattern with the settings file ([Options](options.md)).
-- Keep only tool names for a directory with `capture_exclude_dirs`, or for everything with
+- Store nothing for a directory with `capture_exclude_dirs`.
+- Keep only tool names for a directory with `capture_names_only_dirs`, or for everything with
   `capture_tools` (see [Options](options.md)).
 - Stop the daemon, or uninstall the plugin ([Uninstall](../guide/uninstall.md)). With the
   daemon stopped, nothing is read and nothing is sent.
