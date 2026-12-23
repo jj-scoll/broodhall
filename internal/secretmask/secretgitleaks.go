@@ -27,6 +27,9 @@
 package secretmask
 
 import (
+	"index/suffixarray"
+	"slices"
+	"sort"
 	"strings"
 
 	"github.com/jj-scoll/broodhall/cmd/guardrails/secretrules"
@@ -38,20 +41,53 @@ import (
 // and entropy, which is the key-name masking's job, and is the main source of false
 // positives on command lines).
 func gitleaksSpans(s string) []Span {
-	var out []Span
-	seen := map[string]bool{}
+	var found []secretrules.Finding
+	seen := map[secretrules.Finding]bool{}
 	for _, f := range secretrules.Scan(s) {
-		if f.Secret == "" || seen[f.RuleID+"\x00"+f.Secret] {
-			continue
+		if f.Secret != "" && !seen[f] {
+			seen[f] = true
+			found = append(found, f)
 		}
-		seen[f.RuleID+"\x00"+f.Secret] = true
+	}
+	// Searching the text once per value is fine for a few values and quadratic for thousands,
+	// so many values share an index of the text.
+	var index *suffixarray.Index
+	if len(found) > maxPlainSearches {
+		index = suffixarray.New([]byte(s))
+	}
+	var out []Span
+	for _, f := range found {
+		for _, at := range occurrences(s, f.Secret, index) {
+			out = append(out, Span{f.RuleID, at, at + len(f.Secret)})
+		}
+	}
+	return out
+}
+
+// maxPlainSearches is about where building an index of the text costs less than searching it
+// once per value.
+const maxPlainSearches = 100
+
+// occurrences is where v is in s, left to right and without overlap. index is an index of s,
+// or nil to search s itself.
+func occurrences(s, v string, index *suffixarray.Index) (out []int) {
+	if index == nil {
 		for at := 0; ; {
-			i := strings.Index(s[at:], f.Secret)
+			i := strings.Index(s[at:], v)
 			if i < 0 {
-				break
+				return out
 			}
-			out = append(out, Span{f.RuleID, at + i, at + i + len(f.Secret)})
-			at += i + len(f.Secret)
+			out = append(out, at+i)
+			at += i + len(v)
+		}
+	}
+	all := index.Lookup([]byte(v), -1)
+	slices.Sort(all)
+	free := 0
+	for _, at := range all {
+		if at >= free {
+			out = append(out, at)
+			free = at + len(v)
 		}
 	}
 	return out
@@ -60,15 +96,21 @@ func gitleaksSpans(s string) []Span {
 // withoutOverlap is the spans of extra that touch none of base, so where a hand-written
 // pattern and a gitleaks rule find the same value the pattern keeps its name and mask.
 func withoutOverlap(extra, base []Span) []Span {
-	var out []Span
-next:
-	for _, e := range extra {
-		for _, b := range base {
-			if e.Start < b.End && b.Start < e.End {
-				continue next
-			}
+	// base as ranges in order that do not overlap, so one binary search answers for each span.
+	var taken []Span
+	for _, b := range slices.SortedFunc(slices.Values(base), func(a, b Span) int { return a.Start - b.Start }) {
+		if n := len(taken); n > 0 && b.Start < taken[n-1].End {
+			taken[n-1].End = max(taken[n-1].End, b.End)
+		} else {
+			taken = append(taken, b)
 		}
-		out = append(out, e)
+	}
+	var out []Span
+	for _, e := range extra {
+		i := sort.Search(len(taken), func(i int) bool { return taken[i].End > e.Start })
+		if i == len(taken) || taken[i].Start >= e.End {
+			out = append(out, e)
+		}
 	}
 	return out
 }
