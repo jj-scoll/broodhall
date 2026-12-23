@@ -1,0 +1,2 @@
+- guardrails and memory: the programs are built with Go 1.27.5, which fixes four standard-library security advisories they could reach. (#94)
+- Releases carry their signed build provenance as `provenance.intoto.jsonl`, so a download can be checked against it. (#94)

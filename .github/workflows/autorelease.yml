@@ -6,8 +6,10 @@
 #             (.github/scripts/changelog.sh), removes the last release's plugins/*/checksums.txt, makes the commit
 #             "release vX.Y.Z [skip ci]" locally and pushes it only to a scratch branch, so the
 #             build jobs can fetch it. Main and the tags are untouched.
-#   release   calls release.yml on that commit: tests, builds all 8 assets, checksums.txt, and a
+#   release   calls release.yml on that commit: tests, builds all 8 assets and checksums.txt,
+#             installs them through the launchers on each platform, and only then creates a
 #             DRAFT release (drafts are invisible to the launchers' download URLs).
+#   checks    calls ci.yml on that commit; finalize waits for it as well as for release.
 #   finalize  writes the built assets' sha256 into plugins/*/checksums.txt as a second commit,
 #             "release vX.Y.Z: checksums [skip ci]", tags it, and pushes both commits and the tag
 #             to main in one atomic push (if main moved, it rebases; if shipped files changed
@@ -121,8 +123,19 @@ jobs:
       id-token: write
       attestations: write
 
+  # The whole of ci (tests on Linux and macOS, the launcher and script suites, shellcheck,
+  # govulncheck, context-guard) on the release commit. ci also runs on the push that started
+  # this run, but nothing waits for that one. It runs beside the build, and finalize needs both,
+  # so a failure here leaves main and the tags alone and cleanup deletes the draft.
+  checks:
+    needs: prepare
+    if: ${{ needs.prepare.outputs.tag != '' }}
+    uses: ./.github/workflows/ci.yml
+    with:
+      ref: ${{ needs.prepare.outputs.sha }}
+
   finalize:
-    needs: [prepare, release]
+    needs: [prepare, checks, release]
     runs-on: ubuntu-latest
     permissions:
       contents: write

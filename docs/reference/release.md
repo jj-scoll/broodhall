@@ -18,11 +18,15 @@ A push to `main` that changes shipped files (`plugins/` except `test/` and `test
    `plugins/*/checksums.txt` and makes the
    `release vX.Y.Z [skip ci]` commit locally, pushing it only to a scratch branch
    (`autorelease-candidate`), so nothing is advertised yet,
-2. calls the `release` workflow on that commit, which runs the tests, builds every asset and
-   creates a draft GitHub release with generated notes (drafts cannot be downloaded),
+2. calls the `release` workflow on that commit, which runs the tests, builds every asset,
+   [rehearses the install](#install-rehearsal) on all four platforms and then creates a draft
+   GitHub release with generated notes (drafts cannot be downloaded). Beside it, the `ci`
+   workflow runs on the same commit,
 3. writes the built archives' sha256 into `plugins/guardrails/checksums.txt` and
    `plugins/memory/checksums.txt` (`.github/scripts/pin-checksums.sh`) and commits them as
-   `release vX.Y.Z: checksums [skip ci]`, on top of the first commit,
+   `release vX.Y.Z: checksums [skip ci]`, on top of the first commit. It does this only when
+   both `release` and every `ci` job passed; otherwise `main` and the tags stay as they were
+   and the draft is deleted,
 4. pushes both commits and the tag `vX.Y.Z`, which points at the second, to `main` in one
    atomic push, then publishes the draft. If `main` moved meanwhile, it rebases when only
    docs, tests or `.github` changed; if shipped files changed, it releases nothing, because
@@ -35,6 +39,56 @@ A push to `main` that changes shipped files (`plugins/` except `test/` and `test
 Guardrails' hooks fail closed when the binary for the `plugin.json` version cannot be
 downloaded, which is why `main` is only updated after the assets exist. The gap between the
 push and the publish is seconds.
+
+`ci` also runs on every push and pull request, and once a week on `main`. The weekly run finds
+what breaks with no push, such as a test that depends on today's date or a new advisory against
+the pinned Go toolchain. `govulncheck` is one of its jobs, so a reachable advisory holds back a
+release until the toolchain or dependency in `go.mod` moves, in the same change as the fix or
+before it.
+
+## Install rehearsal
+
+Before the `release` workflow creates a release, `.github/scripts/rehearse-install.sh` runs on
+Linux and macOS, amd64 and arm64, against the very files the release will carry:
+
+- guardrails: the launcher's `run.sh install`, then `ls` must pass the guard and a force push
+  must be blocked.
+- memory: `run.sh install`, then the daemon must start Quack (which loads the shipped DuckDB
+  extensions) and answer a search, and an altered copy of the archive must not install.
+
+If any platform fails, no release or draft is created. To run it by hand, download a release's
+assets into a directory, check out its tag and run
+`bash .github/scripts/rehearse-install.sh <dir>`. It keeps its state in a temporary directory,
+but the daemon it starts listens on memory's usual ports, so stop your own daemon first or run
+it in a container or a private network namespace.
+
+## Bad release
+
+A release is out and does harm: a guard blocks ordinary work or lets a dangerous command
+through, or a binary crashes.
+
+1. **Fix forward.** Revert or fix the change in a pull request that says what broke, add its
+   `changelog.d/` entry, and merge. The merge cuts a higher version. Do not move a tag, rebuild
+   a release or hand-edit versions back: Claude Code delivers an update when the version
+   changes, and installed plugins check each download against hashes committed with that
+   version.
+2. **Leave the bad release's assets in place.** Deleting or unpublishing them does not reach
+   anyone who already installed. A new install of that version then fails, so guardrails keeps
+   running an older binary if it has one and otherwise blocks every guarded tool call. Delete
+   them only if the files themselves must not be run, knowing that.
+3. **Warn users** with a note at the top of the release
+   (`gh release edit vX.Y.Z --notes-file <file>`) naming the fixed version and the stopgap.
+4. **Stopgap for a user** until the fixed version installs: disable the plugin in `/plugin`,
+   or set `GUARDRAILS_BIN` (or `MEMORY_BIN`) to an earlier binary under `bin/<version>/` in the
+   plugin's data directory, then restart Claude Code. memory keeps only the previous version
+   there. Remove the variable after updating, or the old binary stays in use. The
+   `fail_open` option does not help against a binary that runs and blocks.
+5. **Get the fix**: `claude plugin update <plugin>@broodhall`, then restart
+   ([Updating](../guide/updating.md)).
+
+If the fix itself cannot be released because `ci` or the rehearsal fails, repair that failure in
+the same pull request. The [manual release](#manual-release) below skips `ci` (it still runs the
+Go tests and the rehearsal), so use it only when the failing job is unrelated to what ships.
 
 ## Checksums in git
 
@@ -117,7 +171,8 @@ equal, then runs the tests and builds:
 
 The publish job also signs one [artifact attestation](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/use-artifact-attestations)
 (SLSA build provenance, `actions/attest`) naming all eight archives and `checksums.txt`, before
-it creates the release. If signing fails, no release is created. See
+it creates the release, and attaches it to the release as `provenance.intoto.jsonl`. If signing
+fails, no release is created. See
 [Verify a release](#verify-a-release).
 
 An installed plugin sees the new version on update. At the next session start its launcher
@@ -147,6 +202,15 @@ Use the version you installed; releases from before the attestation step have no
 `gh` reports that no attestation was found. Verify the archive, not the binary unpacked from
 it: the attestation names the archive's sha256. Verifying `checksums.txt` and then running
 `sha256sum -c checksums.txt --ignore-missing` beside your archives covers the same ground.
+
+Newer releases also carry the attestation as a file, `provenance.intoto.jsonl`. To check against
+it instead of asking GitHub for the attestation:
+
+```
+gh release download v<version> --repo jj-scoll/broodhall --pattern 'provenance.intoto.jsonl'
+gh attestation verify guardrails_linux_amd64.tar.gz --repo jj-scoll/broodhall \
+  --bundle provenance.intoto.jsonl
+```
 
 What a pass proves: the file's sha256 is named in an attestation signed with a short-lived
 Sigstore certificate that GitHub issued to a workflow run in `jj-scoll/broodhall` (with
