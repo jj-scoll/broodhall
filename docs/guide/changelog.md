@@ -5,6 +5,11 @@ guardrails, memory and context-guard share one version; see
 [jj-scoll/rtk](https://github.com/jj-scoll/rtk). Each release's full notes are on
 [GitHub Releases](https://github.com/jj-scoll/broodhall/releases).
 
+## 1.12.13
+
+- memory: the parts adapted from claude-mem (Apache-2.0) are now credited. A new `NOTICE` lists them, with NVIDIA NemoClaw and gitleaks for the secret scanner, and the licence texts are in `LICENSES/`. (#96)
+- guardrails, memory: the release archives now also hold `LICENSE`, `NOTICE` and `LICENSES/`. (#96)
+
 ## 1.12.12
 
 - memory: captured prompts, replies and tool calls are masked with the same rules as guardrails, including the gitleaks rules and passwords in URLs. Rows stored by earlier versions are not masked again. (#95)

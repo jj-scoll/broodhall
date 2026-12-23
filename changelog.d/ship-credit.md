@@ -1,2 +1,0 @@
-- memory: the parts adapted from claude-mem (Apache-2.0) are now credited. A new `NOTICE` lists them, with NVIDIA NemoClaw and gitleaks for the secret scanner, and the licence texts are in `LICENSES/`. (#96)
-- guardrails, memory: the release archives now also hold `LICENSE`, `NOTICE` and `LICENSES/`. (#96)
