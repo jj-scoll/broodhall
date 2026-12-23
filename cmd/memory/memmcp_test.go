@@ -237,7 +237,7 @@ func TestMemMCPSmartLocal(t *testing.T) {
 	t.Setenv("CLAUDE_PROJECT_DIR", wd)
 	call := `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"smart_outline","arguments":{"file_path":"testdata/memory/sample.go"}}}`
 	text, isErr := toolResult(t, mcpRun(t, "/nonexistent/sock", call)[0])
-	if isErr || !strings.Contains(text, "Shout (L19-21)") {
+	if isErr || !strings.Contains(text, "L19-21 function Shout") {
 		t.Errorf("smart_outline via MCP: isError=%v text=%q", isErr, text)
 	}
 	bad := `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"smart_unfold","arguments":{"file_path":"testdata/memory/absent.go","symbol_name":"x"}}}`

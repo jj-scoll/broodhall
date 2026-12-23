@@ -1,8 +1,11 @@
 package main
 
 import (
+	"math"
 	"reflect"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestWorkStateFold(t *testing.T) {
@@ -177,5 +180,46 @@ func TestWorkStateAppendRejectsEmptyList(t *testing.T) {
 	db, _ := openTestMemd(t)
 	if err := workStateAppend(db, "p", "", map[string]any{"k": "v"}); err == nil {
 		t.Fatal("want error for empty list name")
+	}
+}
+
+func TestWorkStateAge(t *testing.T) {
+	for d, want := range map[time.Duration]string{
+		0: "1min", 59 * time.Second: "1min", 59 * time.Minute: "59min", time.Hour: "1h",
+		47*time.Hour + 59*time.Minute: "47h", 48 * time.Hour: "2d", 1000 * time.Hour: "41d",
+	} {
+		if got := wsAgo(d); got != want {
+			t.Errorf("wsAgo(%v) = %q, want %q", d, got, want)
+		}
+	}
+}
+
+func TestWorkStateFieldChecks(t *testing.T) {
+	for name, tt := range map[string]struct {
+		in  any
+		bad string
+	}{
+		"not an object": {[]any{1}, "at least one key"},
+		"empty":         {map[string]any{}, "at least one key"},
+		"empty key":     {map[string]any{"": 1}, "empty key"},
+		"nested":        {map[string]any{"k": map[string]any{}}, "string, number, boolean or null"},
+		"infinite":      {map[string]any{"k": math.Inf(1)}, "finite"},
+		"nan":           {map[string]any{"k": math.NaN()}, "finite"},
+		"unsafe int":    {map[string]any{"k": float64(1 << 54)}, "finite"},
+		"every type":    {map[string]any{"a": nil, "b": true, "c": "s", "d": 1, "e": int64(2), "f": 1.5}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			out, bad := wsFields(tt.in)
+			if tt.bad == "" {
+				want := map[string]any{"a": nil, "b": true, "c": "s", "d": 1.0, "e": 2.0, "f": 1.5}
+				if bad != "" || !reflect.DeepEqual(out, want) {
+					t.Errorf("got %#v %q", out, bad)
+				}
+				return
+			}
+			if out != nil || !strings.HasPrefix(bad, "Error: ") || !strings.Contains(bad, tt.bad) {
+				t.Errorf("got %#v %q", out, bad)
+			}
+		})
 	}
 }

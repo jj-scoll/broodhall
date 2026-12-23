@@ -70,7 +70,7 @@ func memRawSearch(db *sql.DB, query string, f qFilter, args map[string]any, limi
 		}
 	}
 	out = append(out, "", "Read a session with read_session (session_id).")
-	return memdHC(strings.Join(out, "\n"), memdCapDefault), nil
+	return trimOutput(strings.Join(out, "\n"), memdCapDefault), nil
 }
 
 // memReadSession is the read_session tool: a session's masked conversation in order.
@@ -163,7 +163,7 @@ func memReadSession(db *sql.DB, args map[string]any) (string, error) {
 	out := append([]string{head, span, ""}, body...)
 	// Stored text is masked when it is written; masking again costs little and covers rows
 	// written by an older version.
-	return memdHC(memdRedact(strings.Join(out, "\n")), memdCapDefault), nil
+	return trimOutput(memdRedact(strings.Join(out, "\n")), memdCapDefault), nil
 }
 
 // readSessionCut marks text that the query cut short; total is its full length in characters.

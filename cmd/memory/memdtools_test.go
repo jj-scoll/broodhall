@@ -144,9 +144,9 @@ func TestMemWorkStateRoundTrip(t *testing.T) {
 	proj := projectKey(dir)
 
 	out := wsWrite(t, db, dir, "release", map[string]any{"task": "tag build", "status": "todo", "owner": "sam"})
-	want := "Entry added to list \"release\" (" + proj + "). Still open:\n" +
-		"- release\n" +
-		"  - [todo] tag build (owner=sam), updated 1 minute ago"
+	want := "Added to list \"release\" (" + proj + "). Open now:\n" +
+		"list release\n" +
+		"  todo: tag build (owner=sam; 1min ago)"
 	if out != want {
 		t.Errorf("write reply:\n%q\nwant\n%q", out, want)
 	}
@@ -160,16 +160,16 @@ func TestMemWorkStateRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want = "- release: goal=ship v2, n=3, ok=true, updated about 3 hours ago\n" +
-		"  - [doing] announce, updated about 3 hours ago"
+	want = "list release: goal=ship v2, n=3, ok=true (set 3h ago)\n" +
+		"  doing: announce (3h ago)"
 	if got != want {
 		t.Errorf("read:\n%q\nwant\n%q", got, want)
 	}
 
 	got, _ = memWorkStateReadAt(db, map[string]any{"cwd": dir, "includeClosed": true}, now)
-	want = "- release: goal=ship v2, n=3, ok=true, updated about 3 hours ago\n" +
-		"  - [done] tag build (owner=sam), updated about 3 hours ago\n" +
-		"  - [doing] announce, updated about 3 hours ago"
+	want = "list release: goal=ship v2, n=3, ok=true (set 3h ago)\n" +
+		"  done: tag build (owner=sam; 3h ago)\n" +
+		"  doing: announce (3h ago)"
 	if got != want {
 		t.Errorf("read includeClosed:\n%q\nwant\n%q", got, want)
 	}
@@ -177,15 +177,15 @@ func TestMemWorkStateRoundTrip(t *testing.T) {
 	// closing the list hides it
 	wsWrite(t, db, dir, "release", map[string]any{"status": "done"})
 	got, _ = memWorkStateReadAt(db, map[string]any{"cwd": dir}, now)
-	if got != "No open items for "+proj+"; set includeClosed to include finished ones." {
+	if got != "Nothing is open for "+proj+"; includeClosed=true also shows finished work." {
 		t.Errorf("after close: %q", got)
 	}
 	got, _ = memWorkStateReadAt(db, map[string]any{"cwd": dir, "list": "other"}, now)
-	if got != `No open items in "other" for `+proj+`; set includeClosed to include finished ones.` {
+	if got != `Nothing is open in list "other" for `+proj+`; includeClosed=true also shows finished work.` {
 		t.Errorf("empty list read: %q", got)
 	}
 	got, _ = memWorkStateReadAt(db, map[string]any{"cwd": t.TempDir(), "includeClosed": true}, now)
-	if !strings.HasPrefix(got, "No work state recorded for ") {
+	if !strings.HasPrefix(got, "Nothing is recorded for ") {
 		t.Errorf("nothing recorded: %q", got)
 	}
 }
@@ -195,7 +195,7 @@ func TestMemWorkStateWriteClosesLastItem(t *testing.T) {
 	dir := t.TempDir()
 	wsWrite(t, db, dir, "x", map[string]any{"task": "a", "status": "todo"})
 	out := wsWrite(t, db, dir, "x", map[string]any{"task": "a", "status": "done"})
-	want := "Entry added to list \"x\" (" + projectKey(dir) + "). No items are left open."
+	want := "Added to list \"x\" (" + projectKey(dir) + "). Nothing in it is open."
 	if out != want {
 		t.Errorf("reply = %q, want %q", out, want)
 	}
@@ -205,24 +205,24 @@ func TestMemWorkStateFactsAndUserFacts(t *testing.T) {
 	db, _ := openTestMemd(t)
 	d1, d2 := t.TempDir(), t.TempDir()
 	out := wsWrite(t, db, d1, "Facts", map[string]any{"db": "duckdb"}) // reserved names are matched case-insensitively and stored lowercase
-	if !strings.HasPrefix(out, "Entry added to list \"facts\" ("+projectKey(d1)+"). Still open:\n- facts: db=duckdb, updated ") {
+	if !strings.HasPrefix(out, "Added to list \"facts\" ("+projectKey(d1)+"). Open now:\nlist facts: db=duckdb (set ") {
 		t.Errorf("facts reply = %q", out)
 	}
 	out = wsWrite(t, db, d1, "user-facts", map[string]any{"editor": "vim"})
-	if !strings.HasPrefix(out, `Entry added to list "user-facts" (all projects). Still open:`) {
+	if !strings.HasPrefix(out, `Added to list "user-facts" (all projects). Open now:`) {
 		t.Errorf("user-facts reply = %q", out)
 	}
 	// R33: a task key in a durable list is an ordinary fact key
 	wsWrite(t, db, d1, "facts", map[string]any{"task": "t", "status": "done"})
 	got, _ := memWorkStateRead(db, map[string]any{"cwd": d2})
-	if !strings.Contains(got, "- user-facts: editor=vim") || strings.Contains(got, "duckdb") {
+	if !strings.Contains(got, "list user-facts: editor=vim") || strings.Contains(got, "duckdb") {
 		t.Errorf("other project read:\n%s", got)
 	}
 	got, _ = memWorkStateRead(db, map[string]any{"cwd": d1})
-	if !strings.Contains(got, "- facts: db=duckdb, status=done, task=t,") {
+	if !strings.Contains(got, "list facts: db=duckdb, status=done, task=t (set ") {
 		t.Errorf("facts read:\n%s", got)
 	}
-	if !strings.Contains(got, "- user-facts: editor=vim") {
+	if !strings.Contains(got, "list user-facts: editor=vim") {
 		t.Errorf("user-facts missing:\n%s", got)
 	}
 }
@@ -274,7 +274,7 @@ func TestMemWorkStateWriteTruncatesLongList(t *testing.T) {
 	for i := 0; i < 40; i++ {
 		out = wsWrite(t, db, dir, "big", map[string]any{"task": "task number " + strings.Repeat("z", 60) + string(rune('A'+i%26)) + string(rune('a'+i/26)), "status": "todo"})
 	}
-	if len(out) > 1800 || !strings.Contains(out, "more line") || !strings.HasSuffix(out, "work_state_read shows them") {
+	if len(out) > 1800 || !strings.Contains(out, "more line") || !strings.HasSuffix(out, "work_state_read shows them)") {
 		t.Errorf("reply not truncated (len %d):\n%s", len(out), out)
 	}
 }

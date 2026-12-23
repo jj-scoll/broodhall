@@ -9,20 +9,17 @@
 
 package main
 
-// SessionStart context block: a work-state section (header, Facts (all projects), Project
-// facts, Still open), a header, legend and stats, a day-grouped timeline, the last summary and
-// the hook output with its 9,500-byte guard. The number of observations shown is fixed at 20;
-// SESSION_COUNT is 10, the latest summary of each of the 10 newest sessions.
+// SessionStart context block: the work state (how to use it, facts for all projects, project
+// facts, open work), then recent work (20 observations and the latest summary of each of the
+// 10 newest sessions, by day, oldest first), the last summary, and the hook output with its
+// 9,500-byte guard.
 //
-// Deliberate differences, all forced by the byte budget or by missing data:
+// The byte budget shapes it:
 //   - titles, summary requests and last-summary fields are clipped (ctxTitleRunes, ctxFieldRunes)
 //   - facts are listed by when they were last written, newest first, so what no longer fits is
 //     the longest untouched, and those are named
-//   - the Stats line has no "work"/"savings" figures (memory stores no discovery tokens) and the
-//     closing "Access Nk tokens" line is omitted for the same reason
-//   - summaries sit in the timeline at their own created_at (an earlier design shifted it to the next
-//     summary's time)
-//   - the hook's systemMessage is out of scope for this block
+//   - summaries sit among the rows at their own created_at
+//   - the hook's systemMessage is not part of this block
 
 import (
 	"bytes"
@@ -31,7 +28,6 @@ import (
 	"fmt"
 	"os"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -49,16 +45,16 @@ const (
 	ctxCutMarker    = "\n[memory] Output was cut to stay under the SessionStart size cap; query memory for what is missing."
 
 	ctxOpenBudget      = 1800
-	ctxFactsBudget     = 2000 // kUr
-	ctxUserBudget      = 1500 // Lce
-	ctxFactRunes       = 240  // CJe
-	ctxLineUnits       = 400  // cap on one open-list line; item names use ctxTitleRunes
-	ctxStateRunes      = 60   // SUr
-	ctxHiddenUnits     = 400  // the names of the facts that do not fit
+	ctxFactsBudget     = 2000
+	ctxUserBudget      = 1500
+	ctxFactRunes       = 240
+	ctxLineUnits       = 400 // cap on one open-list line; item names use ctxTitleRunes
+	ctxStateRunes      = 60
+	ctxHiddenUnits     = 400 // the names of the facts that do not fit
 	ctxHiddenNameRunes = 40
 
-	ctxStaleDays = 14 // bUr
-	ctxHideDays  = 90 // SJe
+	ctxStaleDays = 14
+	ctxHideDays  = 90
 )
 
 // ctxStoredNote stands above everything stored that the block shows: entries can carry text
@@ -75,12 +71,12 @@ const (
 	ctxProjFactsHead = "# Project facts (durable)"
 )
 
-const ctxWorkHeader = `# Work state: to-do lists and notes that persist across sessions
-Track to-dos and multi-step work with the work_state_write tool, in preference to any built-in task tool.
-- A to-do item is an entry like {"task": "<name>", "status": "todo"|"doing"|"done"|"dropped"}; any other key sets state on the list (newest value wins, null removes the key, "status": "done" closes the list)
-- Open lists are summarized below; work_state_read gives the detail (includeClosed=true adds finished items)
-- Lasting facts go in the list "facts" (this project) or "user-facts" (every project), one key per fact, null to delete; both appear at the start of every session, newest first while they fit
-- Produced something the user can open (PR, deck, page, report)? Put its URL or absolute path in a "work_product" field on that item; the memory UI shows it with the item`
+const ctxWorkHeader = `# Work state: to-dos and notes kept across sessions
+Keep to-dos and multi-step work in work_state_write rather than a built-in task tool.
+- To-do: {"task": "<name>", "status": "todo"|"doing"|"done"|"dropped"}. Without "task", keys are state of the list: last write wins, null removes a key, "status": "done" closes the list.
+- Only open work is listed here. work_state_read gives details; includeClosed=true adds finished items.
+- Durable facts: list "facts" (this project) or "user-facts" (all projects), one key per fact, null deletes. Each session starts with them, newest first as space allows.
+- Made something to open (PR, deck, page, report)? Put its URL or absolute path in the item's "work_product" field; the memory UI shows it there.`
 
 // contextJSON is the SessionStart hook output. HTML escaping is off, as in JavaScript's
 // JSON.stringify, so the byte count matches what the hook consumer measures.
@@ -281,6 +277,7 @@ func ctxShowLast(s *ctxSummary, obs []*qObs) bool {
 	return len(obs) == 0 || !s.created.Before(obs[0].created)
 }
 
+// ctxBody is the recent work: a heading, one row per record under its day, and the last summary.
 func ctxBody(project string, now time.Time, es []ctxEntry, last *ctxSummary) string {
 	nObs, tokens := 0, 0
 	for _, e := range es {
@@ -289,64 +286,40 @@ func ctxBody(project string, now time.Time, es []ctxEntry, last *ctxSummary) str
 			tokens += readTokens(e.obs.title, e.obs.subtitle, e.obs.narrative, e.obs.facts)
 		}
 	}
-	lines := []string{
-		fmt.Sprintf("# [%s] recent context, %s", project, now.In(memdQueryTZ).Format("2006-01-02 3:04pm MST")),
-		"",
-		"Type markers: 🎯session ●bugfix ◆feature ↻refactor ✓change ○discovery ⚖decision ⚠security_alert ⚷security_note ⊘sensitive",
-		"Each row: ID, time, type marker, title",
-		"Read a record in full with get_observations([IDs]); find older ones with the search tool",
-		"",
-	}
+	hint := "get_observations([IDs]) shows records in full; search finds older ones."
 	if nObs > 0 {
-		lines = append(lines, fmt.Sprintf("Stats: %d obs (%st read)", nObs, ctxThousands(tokens)), "")
+		hint = fmt.Sprintf("%s (about %d tokens). %s", counted(nObs, "note", "notes"), tokens, hint)
 	}
-	day, prevClock := "", ""
+	lines := []string{fmt.Sprintf("# Recent work in %s, as of %s", project, now.In(memdQueryTZ).Format("2006-01-02 15:04 MST")), hint}
+	title := func(s, none string) string {
+		if s = ctxClip(s, ctxTitleRunes); s == "" {
+			return none
+		}
+		return s
+	}
+	day := ""
 	for _, e := range es {
-		if d := fmtDay(e.at); d != day {
-			day, prevClock = d, ""
-			lines = append(lines, "### "+d)
+		if d := dayHeading(e.at); d != day {
+			day = d
+			lines = append(lines, "", d)
 		}
 		if e.sum != nil {
-			req := ctxClip(e.sum.request, ctxTitleRunes)
-			if req == "" {
-				req = "Session started"
-			}
-			lines = append(lines, fmt.Sprintf("S%d %s (%s)", e.sum.id, req, fmtDayClock(e.at)))
+			lines = append(lines, fmt.Sprintf("#S%d %s session: %s", e.sum.id, clock24(e.at), title(e.sum.request, "(no request recorded)")))
 			continue
 		}
-		clock := ctxShortClock(e.at)
-		shown := `"`
-		if clock != prevClock {
-			shown = clock
-		}
-		prevClock = clock
-		title := ctxClip(e.obs.title, ctxTitleRunes)
-		if title == "" {
-			title = "Untitled"
-		}
-		lines = append(lines, fmt.Sprintf("%d %s %s %s", e.obs.id, shown, memdTypeIcon(e.obs.typ), withStale(title, e.obs)))
+		lines = append(lines, fmt.Sprintf("#%d %s %s: %s", e.obs.id, clock24(e.at), typeWord(e.obs.typ),
+			withStale(title(e.obs.title, "(untitled)"), e.obs)))
 	}
 	if last != nil {
-		for _, f := range [][2]string{{"Investigated", last.investigated}, {"Learned", last.learned},
-			{"Completed", last.completed}, {"Next Steps", last.next}, {"Notes", last.notes}} {
+		lines = append(lines, "", "Latest session summary:")
+		for _, f := range [][2]string{{"investigated", last.investigated}, {"learned", last.learned},
+			{"completed", last.completed}, {"next steps", last.next}, {"notes", last.notes}} {
 			if v := ctxClip(f[1], ctxFieldRunes); v != "" {
-				lines = append(lines, "**"+f[0]+"**: "+v, "")
+				lines = append(lines, f[0]+": "+v)
 			}
 		}
 	}
-	return strings.TrimRight(strings.Join(lines, "\n"), "\n")
-}
-
-var ctxClockShort = strings.NewReplacer(" am", "a", " pm", "p")
-
-func ctxShortClock(t time.Time) string { return ctxClockShort.Replace(strings.ToLower(fmtClock(t))) }
-
-func ctxThousands(n int) string {
-	s := strconv.Itoa(n)
-	for i := len(s) - 3; i > 0; i -= 3 {
-		s = s[:i] + "," + s[i:]
-	}
-	return s
+	return strings.Join(lines, "\n")
 }
 
 // ctxFlat puts a value on one line so it cannot break the line-per-entry layout.
@@ -438,7 +411,7 @@ func loadWorkData(db *sql.DB, project string, now time.Time, history func() *git
 			if open > 0 {
 				n = fmt.Sprintf("%d open, ", open)
 			}
-			line := fmt.Sprintf("- %s: %sstale %dd", name, n, int(age/(24*time.Hour)))
+			line := fmt.Sprintf("list %s: %suntouched for %dd", ctxClip(name, ctxTitleRunes), n, int(age/(24*time.Hour)))
 			if merged > 0 {
 				line += fmt.Sprintf(" [%d with PR merged, close?]", merged)
 			}
@@ -448,7 +421,8 @@ func loadWorkData(db *sql.DB, project string, now time.Time, history func() *git
 		}
 	}
 	if hidden > 0 {
-		wd.open = append(wd.open, fmt.Sprintf("- ...%d list%s idle for %d+ days and hidden; work_state_read lists them", hidden, plural(hidden), ctxHideDays))
+		wd.open = append(wd.open, fmt.Sprintf("(%d more list%s untouched for over %d days; work_state_read shows %s)",
+			hidden, plural(hidden), ctxHideDays, itOrThem(hidden)))
 	}
 	return wd
 }
@@ -528,45 +502,44 @@ func ctxNames(names []string, max int) string {
 	return out
 }
 
-// ctxListLines renders a list in compact mode: the list line (state values cut to 60) and
-// one line per open item, without item details.
+// ctxListLines renders a list for the block: its name with the state set on it (values clipped),
+// then one row per open item without the item's details. A closed or empty list has no lines.
 func ctxListLines(name string, l *wsList, now time.Time) []string {
 	if l.closed {
 		return nil
 	}
+	age := func(at time.Time) string { return wsAgo(now.Sub(at)) + " ago" }
 	var items []string
 	for _, task := range l.order {
 		it := l.items[task]
-		if wsClosedStatus(it.fields["status"]) {
+		status := it.fields["status"]
+		if wsClosedStatus(status) {
 			continue
 		}
-		line := "  - "
-		if s := it.fields["status"]; s != nil {
-			line += "[" + ctxClip(wsStr(s), ctxStateRunes) + "] "
+		word := "open"
+		if status != nil {
+			word = ctxClip(wsStr(status), ctxStateRunes)
 		}
-		items = append(items, ctxClipMarked(line+ctxClip(task, ctxTitleRunes)+", updated "+wsAgo(now.Sub(it.at))+" ago", it.merged))
+		row := fmt.Sprintf("  %s: %s (%s)", word, ctxClip(task, ctxTitleRunes), age(it.at))
+		items = append(items, ctxClipMarked(row, it.merged))
 	}
-	var keys []string
-	for k, v := range l.state {
-		if v != nil && k != "task" {
-			keys = append(keys, k)
+	var state []string
+	if !wsClosedStatus(l.state["status"]) {
+		for k, v := range l.state {
+			if v != nil && k != "task" {
+				state = append(state, ctxFlat(k)+"="+ctxClip(wsStr(v), ctxStateRunes))
+			}
 		}
+		sort.Strings(state)
 	}
-	sort.Strings(keys)
-	parts := make([]string, len(keys))
-	for i, k := range keys {
-		parts[i] = ctxFlat(k) + "=" + ctxClip(wsStr(l.state[k]), ctxStateRunes)
-	}
-	state := strings.Join(parts, ", ")
-	showState := state != "" && !wsClosedStatus(l.state["status"])
-	if !showState && len(items) == 0 {
+	if len(state) == 0 && len(items) == 0 {
 		return nil
 	}
-	head := "- " + ctxClip(name, ctxTitleRunes)
-	if showState {
-		head += ": " + state + ", updated " + wsAgo(now.Sub(l.stateAt)) + " ago"
+	head := "list " + ctxClip(name, ctxTitleRunes)
+	if len(state) > 0 {
+		head += ": " + strings.Join(state, ", ") + " (set " + age(l.stateAt) + ")"
 	}
-	return append([]string{ctxClipMarked(head, showState && l.merged)}, items...)
+	return append([]string{ctxClipMarked(head, len(state) > 0 && l.merged)}, items...)
 }
 
 // ctxClipMarked clips an open-list line, keeping room for the merged mark.
@@ -589,13 +562,13 @@ func (wd *workData) fitScale() float64 {
 	return 0
 }
 
-// render joins header, user facts, project facts and the open list, each under its
-// budget times scale. Scale 0 leaves only the "...N more lines" pointers.
+// render joins header, user facts, project facts and the open work, each under its
+// budget times scale. Scale 0 leaves little more than the pointers to what is not shown.
 func (wd *workData) render(scale float64) string {
 	b := func(n int) int { return int(float64(n) * scale) }
 	sections := []string{ctxWorkHeader}
 	if wd.err != nil {
-		return strings.Join(append(sections, "Work state unavailable (read error); try work_state_read"), "\n\n")
+		return strings.Join(append(sections, "The work state could not be read; try work_state_read."), "\n\n")
 	}
 	if len(wd.userFacts.lines) > 0 {
 		s, _ := wd.userFacts.section(ctxUserFactsHead, b(ctxUserBudget), "work_state_read list="+wsUserFactsList)
@@ -606,30 +579,50 @@ func (wd *workData) render(scale float64) string {
 		sections = append(sections, s)
 	}
 	if len(wd.open) == 0 {
-		sections = append(sections, "No open items yet.")
+		sections = append(sections, "Nothing is open.")
 	} else {
-		sections = append(sections, ctxTruncate("Still open:", wd.open, b(ctxOpenBudget-utf16Len(ctxWorkHeader)-2), "work_state_read", true))
+		sections = append(sections, fitLines("Open work:", wd.open, b(ctxOpenBudget-utf16Len(ctxWorkHeader)-2), "work_state_read", true))
 	}
 	return strings.Join(sections, "\n\n")
 }
 
-// ctxTruncate keeps as many lines as fit max UTF-16 units, then a pointer line.
-// With keepFirst the first line renders even when it alone exceeds max (callers bound line
-// length), so a non-empty list never collapses to only the pointer.
-func ctxTruncate(head string, lines []string, max int, pointer string, keepFirst bool) string {
-	cur := head
-	for i, ln := range lines {
-		left := len(lines) - i
-		more := fmt.Sprintf("\n- ...%d more line%s; %s shows them", left, plural(left), pointer)
-		next := cur + "\n" + ln
-		extra := 0
-		if i < len(lines)-1 {
-			extra = utf16Len(more)
-		}
-		if utf16Len(next)+extra > max && !(keepFirst && i == 0) {
-			return cur + more
-		}
-		cur = next
+// itOrThem is the pronoun for n things.
+func itOrThem(n int) string {
+	if n == 1 {
+		return "it"
 	}
-	return cur
+	return "them"
+}
+
+// fitLines joins head (when not empty) and as many lines as fit max UTF-16 units. When some do
+// not, a last line counts them and names the tool that shows them. With keepFirst the first
+// line is written even when it alone is over max (callers bound line length), so a non-empty
+// list is never only the pointer.
+func fitLines(head string, lines []string, max int, tool string, keepFirst bool) string {
+	var kept []string
+	if head != "" {
+		kept = append(kept, head)
+	}
+	used := utf16Len(head)
+	join := func() string { return strings.Join(kept, "\n") }
+	more := func(n int) string {
+		return fmt.Sprintf("(%d more line%s not shown; %s shows %s)", n, plural(n), tool, itOrThem(n))
+	}
+	for i, ln := range lines {
+		need := utf16Len(ln)
+		if len(kept) > 0 {
+			need++
+		}
+		reserve := 0
+		if left := len(lines) - i - 1; left > 0 {
+			reserve = 1 + utf16Len(more(left))
+		}
+		if used+need+reserve > max && !(keepFirst && i == 0) {
+			kept = append(kept, more(len(lines)-i))
+			return join()
+		}
+		kept = append(kept, ln)
+		used += need
+	}
+	return join()
 }

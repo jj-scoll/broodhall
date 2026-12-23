@@ -32,8 +32,8 @@ func TestMemSmartOutline(t *testing.T) {
 		file string
 		want []string
 	}{
-		{"testdata/memory/sample.go", []string{"(go, 25 lines)", "Greeter (L9-11)", "Greeter.Greet (L14-16)", "Shout (L19-21)", "helper (L23-25)", "Greet returns a greeting"}},
-		{"testdata/memory/sample.py", []string{"(python, 17 lines)", "Counter (L4-12)", "bump (L10-12)", "scale (L15-17)"}},
+		{"testdata/memory/sample.go", []string{"(go, 25 lines)", "L9-11 struct Greeter", "L14-16 method Greeter.Greet: func (g *Greeter) Greet()", "L19-21 function Shout: func Shout(", "L23-25 function helper", "doc: Greet returns a greeting"}},
+		{"testdata/memory/sample.py", []string{"(python, 17 lines)", "L4-12 class Counter", "L10-12 method bump", "L15-17 function scale"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.file, func(t *testing.T) {
@@ -98,7 +98,7 @@ func TestMemSmartSearch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, w := range []string{`Smart Search: "shout"`, "Matching Symbols", "function Shout (a.go:19)", "Folded File Views", "Greeter.Greet"} {
+	for _, w := range []string{`smart_search "shout": 1 symbol name match`, "Matching symbols:", "a.go:19 function Shout: func Shout(", "Outlines of those files", "Greeter.Greet"} {
 		if !strings.Contains(got, w) {
 			t.Errorf("search missing %q:\n%s", w, got)
 		}
@@ -107,11 +107,11 @@ func TestMemSmartSearch(t *testing.T) {
 		t.Errorf("search leaked skipped/unrelated file:\n%s", got)
 	}
 	got, _ = smartSearch(map[string]any{"query": "scale", "path": dir, "file_pattern": ".py"})
-	if !strings.Contains(got, "function scale (b.py:15)") {
+	if !strings.Contains(got, "b.py:15 function scale") {
 		t.Errorf("file_pattern search:\n%s", got)
 	}
 	got, _ = smartSearch(map[string]any{"query": "scale", "path": dir, "file_pattern": ".go"})
-	if strings.Contains(got, "scale (") {
+	if strings.Contains(got, "function scale") {
 		t.Errorf("file_pattern did not filter:\n%s", got)
 	}
 	if _, err := smartSearch(map[string]any{"path": dir}); err == nil {
@@ -128,9 +128,9 @@ func TestMemSmartOtherLanguages(t *testing.T) {
 		"c.sh": "# Say hi.\nhello() {\n  echo hi\n}\n",
 	}
 	want := map[string][]string{
-		"a.ts": {"add [exported] (L4-6)", "Box [exported] (L8-10)", "open (L9)", "Shape (L12-14)", "Adds."},
-		"b.js": {"twice (L1)", "K (L2)", "run (L2)"},
-		"c.sh": {"hello (L2-4)", "Say hi."},
+		"a.ts": {"L4-6 function add (exported)", "L8-10 class Box (exported)", "L9 method open", "L12-14 interface Shape", "Adds."},
+		"b.js": {"L1 function twice", "L2 class K", "L2 method run"},
+		"c.sh": {"L2-4 function hello", "Say hi."},
 	}
 	for name, body := range files {
 		p := filepath.Join(dir, name)

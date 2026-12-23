@@ -264,7 +264,7 @@ func byFileCtx(ctx context.Context, db *sql.DB, path, project, session string) (
 	}
 	var b strings.Builder
 	for _, o := range obs {
-		fmt.Fprintf(&b, "#%d %s %s %s", o.id, fmtDay(o.created), memdTypeIcon(o.typ), ctxFlat(o.title))
+		fmt.Fprintf(&b, "#%d %s %s: %s", o.id, isoDay(o.created), typeWord(o.typ), ctxFlat(o.title))
 		if o.subtitle != "" {
 			b.WriteString(" - " + ctxFlat(o.subtitle))
 		}

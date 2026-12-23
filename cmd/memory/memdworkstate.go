@@ -79,18 +79,19 @@ func newWsList() *wsList {
 	return &wsList{state: map[string]any{}, keySeq: map[string]int{}, items: map[string]*wsItem{}}
 }
 
-// workStateFold replays the project's work_state rows in id order and returns the open state per
-// list. user-facts rows from every project are included. Semantics:
+// The work state is a log: each row sets some fields, and the lists are what replaying the rows
+// in id order leaves. In a row:
 //
-//   - a row with a "task" key updates that item: the latest value of each field wins, null clears
-//     a field, and status "done" or "dropped" closes (removes) the item; a later row for the same
-//     task starts a fresh item
-//   - a row without "task" updates list-level state the same way, and status "done" closes the
-//     whole list (its state and all items are removed)
-//   - facts and user-facts are never closed by status; status is an ordinary key there
-//
-// Each list maps to its list-level state map (when non-empty) followed by its open items in order
-// of first appearance. Closed or empty lists are omitted.
+//   - a "task" key makes it about that to-do item; the other keys set the item's fields
+//   - without one, the keys set state on the list itself
+//   - a later value replaces an earlier one, and null removes the key
+//   - status "done" or "dropped" on an item closes it, and status "done" on the list closes the
+//     list; the next row for either starts it empty
+//   - in the facts and user-facts lists nothing closes: "task" and "status" are ordinary keys
+
+// workStateFold is the open state per list: the list's own fields first (when it has any), then
+// its open items in the order they appeared. Closed and empty lists are left out. user-facts
+// rows count from every project.
 func workStateFold(db *sql.DB, project string) (map[string][]map[string]any, error) {
 	lists, err := workStateFoldRows(db, project)
 	if err != nil {
@@ -101,28 +102,28 @@ func workStateFold(db *sql.DB, project string) (map[string][]map[string]any, err
 		if l.closed {
 			continue
 		}
-		var res []map[string]any
+		var rows []map[string]any
 		if len(l.state) > 0 {
-			res = append(res, l.state)
+			rows = append(rows, l.state)
 		}
 		for _, task := range l.order {
-			if it := l.items[task]; !it.closed {
-				row := map[string]any{"task": task}
-				for k, v := range it.fields {
-					row[k] = v
-				}
-				res = append(res, row)
+			it := l.items[task]
+			if it.closed {
+				continue
 			}
+			row := maps.Clone(it.fields)
+			row["task"] = task
+			rows = append(rows, row)
 		}
-		if len(res) > 0 {
-			out[name] = res
+		if len(rows) > 0 {
+			out[name] = rows
 		}
 	}
 	return out, nil
 }
 
-// workStateFoldRows is the shared replay behind workStateFold and the read tool. Closed items and
-// closed lists stay in the result, flagged, with the time of their last row.
+// workStateFoldRows replays the log, keeping closed items and lists, flagged, for readers that
+// show them.
 func workStateFoldRows(db *sql.DB, project string) (map[string]*wsList, error) {
 	pm, pa := projectMatch("project", projectKeys(db, project))
 	rows, err := db.Query(`SELECT list_name, fields, created_at FROM work_state
@@ -133,55 +134,20 @@ func workStateFoldRows(db *sql.DB, project string) (map[string]*wsList, error) {
 	defer rows.Close()
 
 	lists := map[string]*wsList{}
-	for idx := 0; rows.Next(); idx++ {
+	for seq := 0; rows.Next(); seq++ {
 		var name, raw string
 		var at time.Time
 		if err := rows.Scan(&name, &raw, &at); err != nil {
 			return nil, fmt.Errorf("work_state: scan: %w", err)
 		}
-		// Rows written before names were masked fold into the list their name masks to, so the
-		// name as written still reads and closes them.
+		// Rows written before names were masked belong to the list their name masks to, so
+		// the name as written still reads and closes them.
 		name = memdRedactName(name)
-		var fields map[string]any
-		if err := json.Unmarshal([]byte(raw), &fields); err != nil {
+		var row map[string]any
+		if err := json.Unmarshal([]byte(raw), &row); err != nil {
 			return nil, fmt.Errorf("work_state: decode row in %q: %w", name, err)
 		}
-		durable := name == wsFactsList || name == wsUserFactsList
-		l := lists[name]
-		if l == nil || (l.closed && !durable) {
-			l = newWsList() // a row after the list closed starts it fresh
-			lists[name] = l
-		}
-		l.last, l.seq = at, idx
-		task, hasTask := wsTask(fields)
-		if !hasTask || durable {
-			for k := range fields {
-				l.keySeq[k] = idx
-			}
-		}
-		switch {
-		case hasTask && !durable:
-			delete(fields, "task")
-			s := wsStatus(fields)
-			it := l.items[task]
-			if it != nil && it.closed {
-				l.dropItem(task) // a row after the item closed starts it fresh
-				it = nil
-			}
-			if it == nil {
-				it = &wsItem{fields: map[string]any{}}
-				l.items[task] = it
-				l.order = append(l.order, task)
-			}
-			wsMerge(it.fields, fields)
-			it.at, it.closed = at, s == "done" || s == "dropped"
-		case !durable && wsStatus(fields) == "done":
-			wsMerge(l.state, fields)
-			l.stateAt, l.closed = at, true
-		default:
-			wsMerge(l.state, fields)
-			l.stateAt = at
-		}
+		wsApply(lists, name, row, at, seq)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("work_state: rows: %w", err)
@@ -189,14 +155,45 @@ func workStateFoldRows(db *sql.DB, project string) (map[string]*wsList, error) {
 	return lists, nil
 }
 
-func (l *wsList) dropItem(task string) {
-	delete(l.items, task)
-	for i, n := range l.order {
-		if n == task {
-			l.order = append(l.order[:i:i], l.order[i+1:]...)
-			return
-		}
+// wsApply replays one row, the seq-th, onto the named list. It takes over row.
+func wsApply(lists map[string]*wsList, name string, row map[string]any, at time.Time, seq int) {
+	durable := name == wsFactsList || name == wsUserFactsList
+	l := lists[name]
+	if l == nil || (l.closed && !durable) {
+		l = newWsList()
+		lists[name] = l
 	}
+	l.last, l.seq = at, seq
+
+	if task, ok := wsTask(row); ok && !durable {
+		delete(row, "task")
+		status := wsStatus(row) // of this row alone: it is what closes the item
+		it := l.openItem(task)
+		wsMerge(it.fields, row)
+		it.at, it.closed = at, status == "done" || status == "dropped"
+		return
+	}
+	for k := range row {
+		l.keySeq[k] = seq
+	}
+	l.closed = !durable && wsStatus(row) == "done"
+	wsMerge(l.state, row)
+	l.stateAt = at
+}
+
+// openItem is the item to write task's next row to. A closed one is replaced by an empty item
+// at the end of the order.
+func (l *wsList) openItem(task string) *wsItem {
+	if it := l.items[task]; it != nil {
+		if !it.closed {
+			return it
+		}
+		l.order = slices.DeleteFunc(l.order, func(n string) bool { return n == task })
+	}
+	it := &wsItem{fields: map[string]any{}}
+	l.items[task] = it
+	l.order = append(l.order, task)
+	return it
 }
 
 // wsTask returns the row's task name; a missing or null "task" means a list-level row.
@@ -214,29 +211,21 @@ func wsStatus(fields map[string]any) string {
 	return s
 }
 
-// wsMerge applies fields onto dst: null deletes a key, anything else overwrites it.
-func wsMerge(dst, fields map[string]any) {
-	for k, v := range fields {
-		if v == nil {
-			delete(dst, k)
-		} else {
-			dst[k] = v
-		}
-	}
+// wsMerge sets row's values on dst; a null removes the key.
+func wsMerge(dst, row map[string]any) {
+	maps.Copy(dst, row)
+	maps.DeleteFunc(dst, func(_ string, v any) bool { return v == nil })
 }
 
 // ---- work_state_write / work_state_read tools ----
-//
-// Argument names and reply text are those of the work_state_write and work_state_read tools.
 
 const (
-	wsHandoffList     = "handoff"
-	wsUserProject     = "__user__" // project key for user-facts rows
-	wsMaxFieldsJSON   = 2000
-	wsMaxHandoffJSON  = 4000
-	wsMaxListName     = 200
-	wsReplyBudget     = 1800
-	wsMoreLinesSuffix = "work_state_read"
+	wsHandoffList    = "handoff"
+	wsUserProject    = "__user__" // project key for user-facts rows
+	wsMaxFieldsJSON  = 2000
+	wsMaxHandoffJSON = 4000
+	wsMaxListName    = 200
+	wsReplyBudget    = 1800
 )
 
 // wsCanonList lowercases the three reserved list names, which are matched
@@ -255,43 +244,50 @@ func wsCwd(args map[string]any) string { return qStr(args, "cwd") }
 
 const wsNoCwd = "Error: cwd is required (the client's checkout); memory cannot tell which project this is for"
 
-// wsFields validates and redacts the fields argument: non-empty keys, string, finite number, bool
-// or null values, at least one key.
+// wsFields checks the fields argument and masks it: at least one key, none empty, and each
+// value a string, boolean, null or a number that survives a round trip through JSON. The second
+// result is the message for the caller when it does not pass.
 func wsFields(v any) (map[string]any, string) {
 	in, ok := v.(map[string]any)
 	if !ok || len(in) == 0 {
-		return nil, "Error: fields must be an object that sets at least one key"
+		return nil, "Error: fields needs to be an object with at least one key."
 	}
 	out := make(map[string]any, len(in))
 	for k, x := range in {
 		if k == "" {
-			return nil, "Error: fields keys must not be empty"
+			return nil, "Error: fields has an empty key."
 		}
-		switch t := x.(type) {
-		case int:
-			x = float64(t)
-		case int64:
-			x = float64(t)
+		stored, ok := wsValue(k, x)
+		if !ok {
+			return nil, fmt.Sprintf("Error: fields[%q] takes a string, number, boolean or null; numbers must be finite, whole ones at most 2^53-1.", k)
 		}
-		name := memdRedactName(k)
-		switch t := x.(type) {
-		case nil, bool:
-			out[name] = t
-		case string:
-			out[name] = memdRedactPair(k, t)
-		case float64:
-			if math.IsNaN(t) || math.IsInf(t, 0) || (t == math.Trunc(t) && math.Abs(t) > 1<<53-1) {
-				return nil, fmt.Sprintf("Error: fields[%q] must be a safe finite number", k)
-			}
-			out[name] = t
-			if n := strconv.FormatFloat(t, 'f', -1, 64); memdRedactPair(k, n) != n {
-				out[name] = memdRedactPair(k, n)
-			}
-		default:
-			return nil, fmt.Sprintf("Error: fields[%q] must be a string, number, boolean or null", k)
-		}
+		out[memdRedactName(k)] = stored
 	}
 	return out, ""
+}
+
+// wsValue is one field value as it is stored, masked by its key.
+func wsValue(k string, x any) (any, bool) {
+	switch t := x.(type) {
+	case nil, bool:
+		return t, true
+	case string:
+		return memdRedactPair(k, t), true
+	case int:
+		return wsValue(k, float64(t))
+	case int64:
+		return wsValue(k, float64(t))
+	case float64:
+		if math.IsNaN(t) || math.IsInf(t, 0) || (t == math.Trunc(t) && math.Abs(t) > 1<<53-1) {
+			return nil, false
+		}
+		n := strconv.FormatFloat(t, 'f', -1, 64)
+		if masked := memdRedactPair(k, n); masked != n {
+			return masked, true
+		}
+		return t, true
+	}
+	return nil, false
 }
 
 // memWorkStateWrite appends one entry to a list and replies with what is still open in it.
@@ -299,7 +295,7 @@ func memWorkStateWrite(db *sql.DB, args map[string]any) (string, error) {
 	list, _ := args["list"].(string)
 	list = strings.TrimSpace(list)
 	if list == "" || utf16Len(list) > wsMaxListName {
-		return fmt.Sprintf("Error: list must be a non-empty string of at most %d characters", wsMaxListName), nil
+		return fmt.Sprintf("Error: list needs a name of 1 to %d characters.", wsMaxListName), nil
 	}
 	list = memdRedactName(wsCanonList(list))
 	fields, bad := wsFields(args["fields"])
@@ -315,7 +311,7 @@ func memWorkStateWrite(db *sql.DB, args map[string]any) (string, error) {
 		limit = wsMaxHandoffJSON
 	}
 	if n := utf16Len(string(b)); n > limit {
-		return fmt.Sprintf("Error: fields must be at most %d characters as JSON", limit), nil
+		return fmt.Sprintf("Error: fields is over %d characters as JSON; store less in one entry.", limit), nil
 	}
 
 	cwd := wsCwd(args)
@@ -347,7 +343,7 @@ func memWorkStateWrite(db *sql.DB, args map[string]any) (string, error) {
 	if userScope {
 		scope = "all projects"
 	}
-	head := fmt.Sprintf("Entry added to list %q (%s).", list, scope)
+	head := fmt.Sprintf("Added to list %q (%s).", list, scope)
 	if list == wsFactsList || list == wsUserFactsList {
 		head += wsFactNote(db, project, list, fields)
 	}
@@ -359,9 +355,9 @@ func memWorkStateWrite(db *sql.DB, args map[string]any) (string, error) {
 		lines = wsRenderList(list, l, false, time.Now())
 	}
 	if len(lines) == 0 {
-		return head + " No items are left open.", nil
+		return head + " Nothing in it is open.", nil
 	}
-	return wsTruncate(head+" Still open:", lines, wsReplyBudget), nil
+	return fitLines(head+" Open now:", lines, wsReplyBudget, "work_state_read", false), nil
 }
 
 // wsFactNote says what of the facts just written, and of the list, the start block will not
@@ -464,12 +460,12 @@ func memWorkStateReadAt(db *sql.DB, args map[string]any, now time.Time) (string,
 	}
 	in := ""
 	if list != "" {
-		in = fmt.Sprintf(" in %q", list)
+		in = fmt.Sprintf(" in list %q", list)
 	}
 	if closed {
-		return fmt.Sprintf("No work state recorded%s for %s.", in, project), nil
+		return fmt.Sprintf("Nothing is recorded%s for %s.", in, project), nil
 	}
-	return fmt.Sprintf("No open items%s for %s; set includeClosed to include finished ones.", in, project), nil
+	return fmt.Sprintf("Nothing is open%s for %s; includeClosed=true also shows finished work.", in, project), nil
 }
 
 // wsClosedStatus reports whether a status value marks done or dropped work.
@@ -481,7 +477,7 @@ func wsClosedStatus(v any) bool {
 	return s == "done" || s == "dropped"
 }
 
-// wsStr renders a field value as JavaScript's String() would.
+// wsStr writes a field value, numbers without an exponent.
 func wsStr(v any) string {
 	if f, ok := v.(float64); ok {
 		return strconv.FormatFloat(f, 'f', -1, 64)
@@ -489,40 +485,27 @@ func wsStr(v any) string {
 	return fmt.Sprint(v)
 }
 
-// wsKV renders "k=v, k=v" over the keys not in skip, sorted by key (rows are stored with sorted keys).
+// wsKV writes the set fields as "k=v, k=v" in key order, leaving out the keys in skip.
 func wsKV(fields map[string]any, skip ...string) string {
-	var keys []string
-next:
-	for k, v := range fields {
-		if v == nil {
-			continue
+	var parts []string
+	for _, k := range slices.Sorted(maps.Keys(fields)) {
+		if v := fields[k]; v != nil && !slices.Contains(skip, k) {
+			parts = append(parts, k+"="+wsStr(v))
 		}
-		for _, s := range skip {
-			if k == s {
-				continue next
-			}
-		}
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	parts := make([]string, len(keys))
-	for i, k := range keys {
-		parts[i] = k + "=" + wsStr(fields[k])
 	}
 	return strings.Join(parts, ", ")
 }
 
-// wsAgo renders age: minutes under an hour, then "about N hours", then "about N days".
+// wsAgo is an age in one short unit: whole minutes (at least 1), hours up to two days, then
+// days. It rounds down.
 func wsAgo(d time.Duration) string {
-	m := int(math.Max(1, math.Round(d.Minutes())))
-	if m < 60 {
-		return fmt.Sprintf("%d minute%s", m, plural(m))
+	switch {
+	case d < time.Hour:
+		return fmt.Sprintf("%dmin", max(1, int(d/time.Minute)))
+	case d < 48*time.Hour:
+		return fmt.Sprintf("%dh", int(d/time.Hour))
 	}
-	h := int(math.Round(float64(m) / 60))
-	if h < 48 {
-		return fmt.Sprintf("about %d hour%s", h, plural(h))
-	}
-	return fmt.Sprintf("about %d days", int(math.Round(float64(h)/24)))
+	return fmt.Sprintf("%dd", int(d/(24*time.Hour)))
 }
 
 func plural(n int) string {
@@ -532,70 +515,57 @@ func plural(n int) string {
 	return "s"
 }
 
-// wsRenderList renders a list: a "- list: state, updated ..." line then one line per item.
-// An open-view read omits a closed list; items marked done or dropped show only with includeClosed.
+// wsIndented keeps a stored value from starting a line of its own at a list's margin.
+func wsIndented(s string) string { return strings.ReplaceAll(normalText(s), "\n", "\n    ") }
+
+// wsRenderList renders a list in full: "list <name>: <state> (set <age> ago)", then
+// "  <status>: <task> (<details>; <age> ago)" per item. Without includeClosed a closed list
+// and items marked done or dropped are left out.
 func wsRenderList(name string, l *wsList, includeClosed bool, now time.Time) []string {
 	if l.closed && !includeClosed {
 		return nil
 	}
+	age := func(at time.Time) string { return wsAgo(now.Sub(at)) + " ago" }
 	var items []string
 	for _, task := range l.order {
 		it := l.items[task]
-		if !includeClosed && wsClosedStatus(it.fields["status"]) {
+		status := it.fields["status"]
+		if !includeClosed && wsClosedStatus(status) {
 			continue
 		}
-		line := "  - "
-		if s := it.fields["status"]; s != nil {
-			line += "[" + wsStr(s) + "] "
+		word := "open"
+		if status != nil {
+			word = wsIndented(wsStr(status))
 		}
-		line += task
+		detail := age(it.at)
 		if extra := wsKV(it.fields, "task", "status"); extra != "" {
-			line += " (" + extra + ")"
+			detail = wsIndented(extra) + "; " + detail
 		}
-		line += ", updated " + wsAgo(now.Sub(it.at)) + " ago"
+		row := fmt.Sprintf("  %s: %s (%s)", word, wsIndented(task), detail)
 		if it.merged {
-			line += prMergedMark
+			row += prMergedMark
 		}
-		items = append(items, line)
+		items = append(items, row)
 	}
-	// task and status are ordinary keys in the durable lists (R33): shown, and never hiding the line.
+	// In the durable lists "task" and "status" are facts like any other: shown, and a status
+	// never hides the list.
 	durable := name == wsFactsList || name == wsUserFactsList
 	var state string
-	if durable {
+	switch {
+	case durable:
 		state = wsKV(l.state)
-	} else {
+	case includeClosed || !wsClosedStatus(l.state["status"]):
 		state = wsKV(l.state, "task")
 	}
-	showState := state != "" && (includeClosed || durable || !wsClosedStatus(l.state["status"]))
-	if !showState && len(items) == 0 {
+	if state == "" && len(items) == 0 {
 		return nil
 	}
-	head := "- " + name
-	if showState {
-		head += ": " + state + ", updated " + wsAgo(now.Sub(l.stateAt)) + " ago"
+	head := "list " + wsIndented(name)
+	if state != "" {
+		head += ": " + wsIndented(state) + " (set " + age(l.stateAt) + ")"
 		if l.merged {
 			head += prMergedMark
 		}
 	}
 	return append([]string{head}, items...)
-}
-
-// wsTruncate keeps the head plus as many lines as fit in max (UTF-16 units), else a
-// "...N more lines" pointer.
-func wsTruncate(head string, lines []string, max int) string {
-	cur := head
-	for i, ln := range lines {
-		left := len(lines) - i
-		more := fmt.Sprintf("\n- ...%d more line%s; %s shows them", left, plural(left), wsMoreLinesSuffix)
-		next := cur + "\n" + ln
-		extra := 0
-		if i < len(lines)-1 {
-			extra = utf16Len(more)
-		}
-		if utf16Len(next)+extra > max {
-			return cur + more
-		}
-		cur = next
-	}
-	return cur
 }

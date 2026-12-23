@@ -1,24 +1,8 @@
-# Timeline around anchor: 2
-**Window:** 5 before, 5 after | **Items:** 5
+Timeline around #2: 5 records, up to 5 before and 5 after it.
 
-### Mar 2, 2026
-
-**src/widget/parser.go**
-| ID | Time | Kind | Title | Tokens |
-|----|------|------|-------|--------|
-| #1 | 9:05 AM | ● | Fix nil deref in widget parser | ~17 |
-
-**💬 User Prompt #1** (Mar 2, 2026, 9:05 AM)
-> please fix the widget parser crash
-
-**General**
-| ID | Time | Kind | Title | Tokens |
-|----|------|------|-------|--------|
-| #2 | 9:05 AM | ○ | Lexer tokens are cached <- **ANCHOR** | ~12 |
-
-**🎯 #S1** Harden the widget parser (Mar 2, 2026, 9:10 AM)
-
-**General**
-| ID | Time | Kind | Title | Tokens |
-|----|------|------|-------|--------|
-| #4 | 9:20 AM | ✓ | Parser fuzz target added | ~12 |
+2026-03-02 Mon
+#1 09:05 bugfix: Fix nil deref in widget parser [src/widget/parser.go] ~42 tok
+#P1 09:05 prompt (turn 1): please fix the widget parser crash
+#2 09:05 discovery: Lexer tokens are cached ~18 tok <- ANCHOR
+#S1 09:10 session: Harden the widget parser
+#4 09:20 change: Parser fuzz target added ~19 tok

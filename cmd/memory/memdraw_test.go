@@ -389,7 +389,7 @@ func TestMemSearchFallsBackToRaw(t *testing.T) {
 		t.Errorf("fallback output = %q, want the raw session hit", out)
 	}
 	out, _ = memSearch(e.db, map[string]any{"query": "zorblax", "source": "notes"})
-	if !strings.HasPrefix(out, "No results found") {
+	if out != `No notes match "zorblax".` {
 		t.Errorf("source=notes output = %q, want no results", out)
 	}
 	out, _ = memSearch(e.db, map[string]any{"query": "zorblax", "source": "raw", "branch": "feat/other"})

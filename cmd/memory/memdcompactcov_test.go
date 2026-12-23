@@ -232,7 +232,7 @@ func TestGetObservationsMixedIDsAndProject(t *testing.T) {
 	if strings.Contains(onlyS, "gamma") || !strings.Contains(onlyS, "delta") {
 		t.Errorf("project filter on S ids only:\n%s", onlyS)
 	}
-	if none, _ := memGetObservations(db, map[string]any{"ids": []any{"S99"}}); !strings.Contains(none, "None of those IDs") {
+	if none, _ := memGetObservations(db, map[string]any{"ids": []any{"S99"}}); !strings.Contains(none, "No session summary is stored") {
 		t.Errorf("S99: %s", none)
 	}
 	for _, bad := range []string{"S0", "Sx"} {

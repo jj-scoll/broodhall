@@ -1,22 +1,10 @@
-Found 5 result(s) matching "" (4 obs, 1 sessions, 0 prompts)
+5 records: 4 observations, 1 session summary, 0 prompts.
 
-### Mar 3, 2026
+2026-03-03 Tue
+#3 14:20 feature: Add export command [docs/export.md] ~30 tok
 
-**docs/export.md**
-| ID | Time | Kind | Title | Read |
-|----|------|------|-------|------|
-| #3 | 2:20 PM | ◆ | Add export command | ~30 |
-
-### Mar 2, 2026
-
-**General**
-| ID | Time | Kind | Title | Read |
-|----|------|------|-------|------|
-| #4 | 9:20 AM | ✓ | Parser fuzz target added | ~19 |
-| #2 | 9:05 AM | ○ | Lexer tokens are cached | ~18 |
-| #S1 | 9:10 AM | 🎯 | Harden the widget parser | - |
-
-**src/widget/parser.go**
-| ID | Time | Kind | Title | Read |
-|----|------|------|-------|------|
-| #1 | 9:05 AM | ● | Fix nil deref in widget parser | ~42 |
+2026-03-02 Mon
+#4 09:20 change: Parser fuzz target added ~19 tok
+#2 09:05 discovery: Lexer tokens are cached ~18 tok
+#1 09:05 bugfix: Fix nil deref in widget parser [src/widget/parser.go] ~42 tok
+#S1 09:10 session: Harden the widget parser

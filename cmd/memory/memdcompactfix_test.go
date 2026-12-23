@@ -29,7 +29,7 @@ func TestGetObservationsSummaryOnlyIsCapped(t *testing.T) {
 	if len(out) > memdCapObservations {
 		t.Fatalf("summary-only output is %d bytes, cap is %d", len(out), memdCapObservations)
 	}
-	if !strings.Contains(out, "Output trimmed") {
+	if !strings.Contains(out, "[Cut to ") {
 		t.Fatalf("no trim marker in capped output")
 	}
 }

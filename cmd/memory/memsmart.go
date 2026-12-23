@@ -456,18 +456,6 @@ func (w *smartWalker) bashSymbols(root *sitter.Node) []*smartSymbol {
 	return out
 }
 
-var smartIcons = map[string]string{
-	"function": "ƒ", "method": "ƒ", "class": "◆", "interface": "◇", "type": "◇", "struct": "◆",
-	"enum": "▣", "const": "●", "variable": "○",
-}
-
-func smartIcon(kind string) string {
-	if i, ok := smartIcons[kind]; ok {
-		return i
-	}
-	return "·"
-}
-
 func rowRange(s *smartSymbol) string {
 	if s.startRow == s.endRow {
 		return fmt.Sprintf("L%d", s.startRow+1)
@@ -475,36 +463,41 @@ func rowRange(s *smartSymbol) string {
 	return fmt.Sprintf("L%d-%d", s.startRow+1, s.endRow+1)
 }
 
+// writeSymbol writes "<lines> <kind> <name>: <signature>", the doc line under it, and the
+// symbol's children one step in.
 func writeSymbol(b *strings.Builder, s *smartSymbol, indent string) {
-	exp := ""
+	mark := ""
 	if s.exported {
-		exp = " [exported]"
+		mark = " (exported)"
 	}
-	fmt.Fprintf(b, "%s%s %s%s (%s)\n", indent, smartIcon(s.kind), s.name, exp, rowRange(s))
-	fmt.Fprintf(b, "%s  %s\n", indent, s.signature)
+	fmt.Fprintf(b, "%s%s %s %s%s: %s\n", indent, rowRange(s), s.kind, s.name, mark, s.signature)
 	if s.doc != "" {
-		fmt.Fprintf(b, "%s  \U0001F4AC %s\n", indent, s.doc)
+		fmt.Fprintf(b, "%s  doc: %s\n", indent, s.doc)
 	}
 	for _, c := range s.children {
 		writeSymbol(b, c, indent+"  ")
 	}
 }
 
+// smartImportLines is how many import statements an outline lists.
+const smartImportLines = 10
+
+// fold is the file's outline: its imports and symbols without their bodies.
 func (f *smartFile) fold(display string) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "\U0001F4C1 %s (%s, %d lines)\n\n", display, f.language, f.totalLines)
-	if len(f.imports) > 0 {
-		fmt.Fprintf(&b, "  \U0001F4E6 Imports: %d statements\n", len(f.imports))
-		for _, im := range f.imports[:min(10, len(f.imports))] {
-			fmt.Fprintf(&b, "    %s\n", im)
+	fmt.Fprintf(&b, "%s (%s, %d lines)\n\n", display, f.language, f.totalLines)
+	if n := len(f.imports); n > 0 {
+		fmt.Fprintf(&b, "imports (%d):\n", n)
+		for _, im := range f.imports[:min(smartImportLines, n)] {
+			fmt.Fprintf(&b, "  %s\n", im)
 		}
-		if len(f.imports) > 10 {
-			fmt.Fprintf(&b, "    ... +%d more\n", len(f.imports)-10)
+		if n > smartImportLines {
+			fmt.Fprintf(&b, "  (%d more not listed)\n", n-smartImportLines)
 		}
 		b.WriteString("\n")
 	}
 	for _, s := range f.symbols {
-		writeSymbol(&b, s, "  ")
+		writeSymbol(&b, s, "")
 	}
 	return strings.TrimRight(b.String(), "\n")
 }
@@ -674,7 +667,7 @@ func smartUnfold(args map[string]any) (string, error) {
 	lines := strings.Split(string(src), "\n")
 	end := min(int(s.endRow)+1, len(lines))
 	body := strings.Join(lines[s.docRow:end], "\n")
-	return fmt.Sprintf("// \U0001F4CD %s L%d-%d\n\n%s", abs, s.docRow+1, s.endRow+1, body), nil
+	return fmt.Sprintf("// %s, lines %d-%d\n\n%s", abs, s.docRow+1, s.endRow+1, body), nil
 }
 
 var smartSkipDirs = map[string]bool{
@@ -792,47 +785,46 @@ func smartSearch(args map[string]any) (string, error) {
 	}
 	sort.Slice(folded, func(i, j int) bool { return rels[folded[i]] < rels[folded[j]] })
 	sort.Slice(contentFiles, func(i, j int) bool { return rels[contentFiles[i]] < rels[contentFiles[j]] })
+	contentMatches := len(contentFiles)
 	if len(contentFiles) > maxResults {
 		contentFiles = contentFiles[:maxResults]
 	}
 
-	var foldText []string
-	tokens := 0
-	for _, f := range folded {
-		t := f.fold(rels[f])
-		foldText = append(foldText, t)
-		tokens += (len(t) + 3) / 4
+	matches := "matches"
+	if symMatches == 1 {
+		matches = "match"
 	}
-
 	var b strings.Builder
-	fmt.Fprintf(&b, "\U0001F50D Smart Search: %q\n", query)
-	fmt.Fprintf(&b, "   Scanned %d files, found %d symbols\n", scanned, totalSyms)
-	fmt.Fprintf(&b, "   %d symbol matches; %d matched files (~%d tokens for folded view); %d files matched by path only\n\n",
-		symMatches, len(symFiles), tokens, pathOnly)
-	if len(hits) > 0 {
-		b.WriteString("── Matching Symbols ──\n\n")
-		for _, h := range hits {
-			fmt.Fprintf(&b, "  %s %s (%s:%d)\n    %s\n", h.sym.kind, h.full, h.rel, h.sym.startRow+1, h.sym.signature)
-			if h.sym.doc != "" {
-				fmt.Fprintf(&b, "    \U0001F4AC %s\n", h.sym.doc)
-			}
-			b.WriteString("\n")
+	fmt.Fprintf(&b, "smart_search %q: %d symbol name %s. Searched %d symbols in %d files; %d files matched by path only.\n",
+		query, symMatches, matches, totalSyms, scanned, pathOnly)
+	unlisted := func(n int) {
+		if n > 0 {
+			fmt.Fprintf(&b, "(%d more not listed; raise max_results)\n", n)
 		}
 	}
-	if len(foldText) > 0 {
-		b.WriteString("── Folded File Views ──\n\n")
-		for _, t := range foldText {
-			b.WriteString(t + "\n\n")
+	if len(hits) > 0 {
+		b.WriteString("\nMatching symbols:\n")
+		for _, h := range hits {
+			fmt.Fprintf(&b, "%s:%d %s %s: %s\n", h.rel, h.sym.startRow+1, h.sym.kind, h.full, h.sym.signature)
+			if h.sym.doc != "" {
+				fmt.Fprintf(&b, "  doc: %s\n", h.sym.doc)
+			}
+		}
+		unlisted(symMatches - len(hits))
+	}
+	if len(folded) > 0 {
+		b.WriteString("\nOutlines of those files:\n")
+		for _, f := range folded {
+			b.WriteString("\n" + f.fold(rels[f]) + "\n")
 		}
 	}
 	if len(contentFiles) > 0 {
-		b.WriteString("── Files with matching content ──\n\n")
+		fmt.Fprintf(&b, "\nOther files with %q in the path or text (smart_outline lists a file's symbols):\n", query)
 		for _, f := range contentFiles {
-			fmt.Fprintf(&b, "  %s (%s, %d lines, ~%d tokens when folded) — smart_outline lists its symbols\n",
-				rels[f], f.language, f.totalLines, (len(f.fold(rels[f]))+3)/4)
+			fmt.Fprintf(&b, "%s (%s, %d lines, about %d tokens outlined)\n", rels[f], f.language, f.totalLines, (len(f.fold(rels[f]))+3)/4)
 		}
-		b.WriteString("\n")
+		unlisted(contentMatches - len(contentFiles))
 	}
-	b.WriteString("── Next step ──\n  Read one symbol in full: smart_unfold with the file path and the symbol name")
+	b.WriteString("\nsmart_unfold with a file path and a symbol name shows that symbol's source.")
 	return b.String(), nil
 }
