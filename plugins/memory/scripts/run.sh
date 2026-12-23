@@ -309,7 +309,7 @@ main() {
 	# These are run by a person at a terminal: no hook payload on stdin (a terminal never sends EOF;
 	# `resume` reads its pick from it and `forget` its confirmation) and no hook watchdog.
 	case $mode in
-	cost | resume | import | forget | backup | restore)
+	cost | resume | import | forget | remask | backup | restore)
 		shift
 		usable "$bin" && exec "$bin" "$mode" "$@"
 		echo "memory: not installed yet; start a Claude Code session first" >&2

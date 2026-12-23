@@ -660,6 +660,8 @@ func planForget(db *sql.DB, dir string, spec forgetSpec) (*forgetPlan, error) {
 	for _, f := range p.Logs {
 		p.Rows = append(p.Rows, "log "+f)
 	}
+	// What `memory remask` kept is the whole old database: the user's to delete.
+	p.Left = append(p.Left, remaskCopies(dir)...)
 	sort.Strings(p.Rows)
 	p.Rows = slices.Compact(p.Rows)
 	sort.Strings(p.Left)
@@ -744,14 +746,24 @@ func freeFor(dir string, size int64) error {
 
 // forgetPrecheck finds what would make the rewrite fail, before a daemon is stopped for it.
 func forgetPrecheck(dir string) error {
-	ext := filepath.Join(memdExtDir(), "fts.duckdb_extension")
-	mem, err := sql.Open("duckdb", "")
+	size, err := rewritePrecheck(dir)
 	if err != nil {
 		return err
 	}
+	return freeFor(dir, size)
+}
+
+// rewritePrecheck checks everything a rewrite of the database needs but disk space, which
+// each rewrite counts its own way, and returns the database's size.
+func rewritePrecheck(dir string) (int64, error) {
+	ext := filepath.Join(memdExtDir(), "fts.duckdb_extension")
+	mem, err := sql.Open("duckdb", "")
+	if err != nil {
+		return 0, err
+	}
 	defer mem.Close()
 	if _, err := mem.Exec("LOAD " + sqlQuote(ext)); err != nil {
-		return fmt.Errorf("the search extension %s does not load (run this through the plugin's run.sh, or set MEMORY_EXT_DIR): %w", ext, err)
+		return 0, fmt.Errorf("the search extension %s does not load (run this through the plugin's run.sh, or set MEMORY_EXT_DIR): %w", ext, err)
 	}
 	for _, d := range []string{dir, filepath.Join(dir, backupDirName), filepath.Join(dir, "compactions")} {
 		f, err := os.CreateTemp(d, ".writable-*")
@@ -759,7 +771,7 @@ func forgetPrecheck(dir string) error {
 			continue
 		}
 		if err != nil {
-			return fmt.Errorf("%s is not writable: %w", d, err)
+			return 0, fmt.Errorf("%s is not writable: %w", d, err)
 		}
 		f.Close()
 		os.Remove(f.Name())
@@ -767,14 +779,14 @@ func forgetPrecheck(dir string) error {
 	live := filepath.Join(dir, "memory.duckdb")
 	f, err := os.OpenFile(live, os.O_RDWR, 0)
 	if err != nil {
-		return fmt.Errorf("the database is not writable: %w", err)
+		return 0, fmt.Errorf("the database is not writable: %w", err)
 	}
 	defer f.Close()
 	fi, err := f.Stat()
 	if err != nil {
-		return err
+		return 0, err
 	}
-	return freeFor(dir, fi.Size())
+	return fi.Size(), nil
 }
 
 func copyDatabaseTo(db *sql.DB, path string) error {
@@ -1057,6 +1069,12 @@ func applyForget(db *sql.DB, dir string, p *forgetPlan) (err error) {
 	if err := memdForgetStep("swap"); err != nil {
 		return err
 	}
+	return swapDatabase(dir, next)
+}
+
+// swapDatabase renames the finished file next over dir's database.
+func swapDatabase(dir, next string) error {
+	live := filepath.Join(dir, "memory.duckdb")
 	// A write-ahead log left beside either file would be replayed into the wrong database.
 	for _, f := range []string{next + ".wal", live + ".wal"} {
 		if w, err := os.Stat(f); err == nil && w.Size() > 0 {
@@ -1071,6 +1089,9 @@ func applyForget(db *sql.DB, dir string, p *forgetPlan) (err error) {
 		return err
 	}
 	if err := os.Rename(next, live); err != nil {
+		return err
+	}
+	if err := memdForgetStep("sync"); err != nil {
 		return err
 	}
 	return syncPath(dir)

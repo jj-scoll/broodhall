@@ -273,7 +273,7 @@ func restoreBackups(db *sql.DB, files []string) (map[string]int, error) {
 		return nil, err
 	}
 	defer tx.Rollback()
-	r := &restorer{tx: tx, added: map[string]int{}, columns: map[string]map[string]string{}, have: map[string]map[string]any{}}
+	r := &restorer{tx: tx, added: map[string]int{}, columns: map[string]map[string]string{}, have: map[string]map[string]any{}, rekeyed: map[string]string{}}
 	for _, table := range backupTables {
 		if r.columns[table], err = columnTypes(tx, table); err != nil {
 			return nil, err
@@ -370,14 +370,21 @@ type restorer struct {
 	columns map[string]map[string]string
 	have    map[string]map[string]any // table -> identity of a row here -> its id
 	workID  int64
+	rekeyed map[string]string // compaction key in a backup -> the key of its masked summary
 }
 
-// add inserts row unless the table already holds it.
+// add inserts row unless the table already holds it, as it is or masked by today's masker,
+// and only ever inserts it masked. A row that was masked here is changed in place.
 func (r *restorer) add(table string, row map[string]any) error {
 	if r.columns[table] == nil {
 		return nil // a table this version does not restore
 	}
 	key := identityOf(table, row)
+	if _, ok := r.have[table][key]; ok {
+		return nil
+	}
+	r.remask(table, row)
+	key = identityOf(table, row)
 	if _, ok := r.have[table][key]; ok {
 		return nil
 	}
@@ -398,6 +405,32 @@ func (r *restorer) add(table string, row map[string]any) error {
 	r.have[table][key] = row["id"]
 	r.added[table]++
 	return nil
+}
+
+// remask masks a backup's row as `memory remask` masks a row of the database, so that the
+// two are known for the same record.
+func (r *restorer) remask(table string, row map[string]any) {
+	if table == "forgotten_rows" {
+		return // ids only
+	}
+	if key, ok := r.rekeyed[str(row["capture_key"])]; ok && table == "compactions" {
+		row["capture_key"] = key
+		return
+	}
+	cols := make([]dbColumn, 0, len(r.columns[table]))
+	for name, typ := range r.columns[table] {
+		cols = append(cols, dbColumn{name, typ})
+	}
+	learned, _ := row["learned"].(string)
+	for _, c := range remaskColumns(table, cols) {
+		if v, ok := row[c].(string); ok {
+			row[c], _ = remaskValue(table, c, v)
+		}
+	}
+	if now, _ := row["learned"].(string); table == "summaries" && now != learned {
+		session := str(row["session_id"])
+		r.rekeyed[compactKey(session, learned)] = compactKey(session, now)
+	}
 }
 
 func columnTypes(tx *sql.Tx, table string) (map[string]string, error) {

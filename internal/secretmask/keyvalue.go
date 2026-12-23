@@ -48,6 +48,8 @@ var (
 	// not follow "[", so the slug of a tag is never taken for a key.
 	keyCandRE = regexp.MustCompile(`(?:^|[^\[A-Za-z0-9_.-])([A-Za-z0-9_.-]+)["']?[ \t]*[=:][ \t]*`)
 	onlyTagRE = regexp.MustCompile(`^\[[a-z0-9-]+:[0-9a-f]{6}\]$`)
+	// gluedRE is text glued to a closing quote, which a shell reads as more of the same word.
+	gluedRE = regexp.MustCompile(`^[\pL\pN_][^\s"'\\,;:()\[\]{}&|<>]*`)
 	// leadingTagRE is a value that was masked already.
 	leadingTagRE = regexp.MustCompile(`^\[[a-z0-9-]+:[0-9a-f]{6}\]`)
 	// maskedRE is a tag of an earlier pass with nothing after it but closing quotes, brackets and
@@ -277,6 +279,10 @@ func (x Masker) keySpans(line string, narrow bool) (out []Span) {
 					from := len(doc.line) - len(rest) + 1
 					out = append(out, secretSpan(from, from+len(v)))
 					line = rest[end:]
+				}
+				// The walk goes on before the glued text, which may be the next key: token=""password":"x".
+				if v := gluedRE.FindString(rest[end+1:]); v != "" {
+					out = append(out, valueSpan(doc.line, rest[end+1:], v))
 				}
 				continue
 			}

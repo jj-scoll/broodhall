@@ -73,6 +73,8 @@ sends it the same session.
   let run as you.
 - **Forgetting does not reach every copy (M07).** Claude Code's transcripts, backups you copied
   elsewhere, freed disk blocks and filesystem snapshots can still hold the text.
+- **`remask` keeps the old database (M07).** The copy in `backups/` holds everything as it was
+  stored, secrets included, until you delete it. `forget` names it and does not remove it.
 - **Excluding goes by directory (M08).** A session elsewhere that reads a file in an excluded
   directory is recorded. What was stored before a directory was listed stays. The two write tools
   are checked by project directory only.
