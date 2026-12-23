@@ -13,6 +13,12 @@ claude plugin disable guardrails@broodhall
 
 Use `claude plugin enable guardrails@broodhall` to turn it back on.
 
+If the message says `guardrails could not read the hook input`, the binary runs but cannot
+read what Claude Code sent it, so it blocks the call unchecked. This usually means the two
+versions do not match: [update the plugin](updating.md) and start a new session. `fail_open`
+and `disabled_guards` do not change this. If it persists, turn the plugin off as above and
+[open an issue](https://github.com/jj-scoll/broodhall/issues).
+
 ## "guardrails: could not install guardrails"
 
 The launcher prints this at session start, with the plugin version and a reason in

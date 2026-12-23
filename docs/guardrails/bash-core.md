@@ -119,6 +119,16 @@ container, with bind mounts mapped back to host paths: `docker run -v /:/host ub
 /host` blocks as `rm -rf /`, while `docker run ubuntu rm -rf /` (the container's own root)
 runs.
 
+## Input the guard cannot read
+
+`pre-tool-use` blocks a call when it cannot read the hook's JSON: the input is empty, cut
+short or not a JSON object, the tool name or `tool_input` is missing, or a field the guard
+checks for that tool (the command, file path, URL or search query) is missing or of another
+type. Fields the guard does not check, and fields it does not know, change nothing. The
+message never quotes the input. This has no switch: neither `disabled_guards`, `observe` nor
+[`fail_open`](options.md#fail_open) lets the call through. See
+[Troubleshooting](../guide/troubleshooting.md#every-tool-call-is-blocked).
+
 ## Turning it off
 
 You cannot. `disabled_guards` accepts `pii`, `raw-client-data`, `session-url`, `egress`, `git` and

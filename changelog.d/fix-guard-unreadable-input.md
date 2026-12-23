@@ -1,0 +1,1 @@
+- guardrails: a tool call is now blocked, with a message saying what to do, when `pre-tool-use` cannot read the hook input. An unexpected type in a field the guard does not check no longer affects how the call is judged. (#NN)

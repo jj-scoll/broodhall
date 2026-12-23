@@ -148,6 +148,9 @@ the `GUARDRAILS_FAIL_OPEN` environment variable; `true`, `1` and `yes` turn it o
 session-start install itself never blocks: a failed download only shows a notice and retries
 at the next session.
 
+`fail_open` covers only a binary that is not there. A binary that runs and cannot read a
+call's input still blocks it; see [Input the guard cannot read](bash-core.md#input-the-guard-cannot-read).
+
 ## `client_data_buckets`
 
 | | |

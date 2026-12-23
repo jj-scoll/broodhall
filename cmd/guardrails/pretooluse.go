@@ -2,6 +2,7 @@ package main
 
 // pre-tool-use (PreToolUse(Bash) hook): block dangerous Bash patterns, pass everything else.
 // Exit 0 = allow | Exit 2 = block (stderr fed back to Claude as reasoning) | Exit 1 = warn.
+// Input it cannot read is blocked.
 // Port of ~/.claude/hooks/pre-tool-use.sh; test-pre-tool-use.sh is its suite. The rules live
 // in decide() so guard-replay can run them over history.
 
@@ -159,10 +160,113 @@ func emitContext(w io.Writer, event, msg string) {
 	}{hookOut{event, msg}})
 }
 
+// unreadableInputMsg answers a call whose input the guard cannot read. It never quotes the
+// input, which can hold secrets.
+const unreadableInputMsg = "BLOCKED: guardrails could not read the hook input for this tool call, so it was not checked and is blocked. " +
+	"Update the plugin (claude plugin update guardrails@broodhall) and start a new session. " +
+	"To turn guardrails off, the user can run claude plugin disable guardrails@broodhall in a terminal and start a new session."
+
+// blockUnreadable refuses a call that could not be checked. Like the core blocks it has no
+// switch, and fail_open does not apply: that option is for a missing binary.
+func blockUnreadable(session string, stderr io.Writer) int {
+	logGuardEvent(session, "block", "unreadable-input")
+	fmt.Fprintln(stderr, unreadableInputMsg)
+	return 2
+}
+
+// hookInput is what pre-tool-use reads from the hook's JSON.
+type hookInput struct {
+	Skill     bool // a PreSkillShellCommand event
+	SessionID string
+	ToolUseID string
+	Cwd       string
+	ToolName  string
+	Subagent  bool
+	Command   string         // Bash and Monitor
+	WSURL     string         // a Monitor WebSocket watch
+	Args      map[string]any // the whole tool_input
+}
+
+// jsonString is m[key] when it holds a string.
+func jsonString(m map[string]json.RawMessage, key string) (string, bool) {
+	var s *string
+	if json.Unmarshal(m[key], &s) != nil || s == nil {
+		return "", false
+	}
+	return *s, true
+}
+
+// jsonSet reports whether m[key] is there and not null.
+func jsonSet(m map[string]json.RawMessage, key string) bool {
+	v, ok := m[key]
+	return ok && string(v) != "null"
+}
+
+// readHookInput reads the fields the guard uses, one at a time, so an odd type in a field a
+// tool's rules do not read changes nothing. ok is false when the input is not a JSON object or
+// a field those rules need is missing or has another type; SessionID is still set if readable.
+func readHookInput(data []byte) (in hookInput, ok bool) {
+	var top, input map[string]json.RawMessage
+	if json.Unmarshal(data, &top) != nil {
+		return in, false
+	}
+	in.SessionID, _ = jsonString(top, "session_id")
+	in.ToolUseID, _ = jsonString(top, "tool_use_id")
+	in.Cwd, _ = jsonString(top, "cwd")
+	agent, _ := jsonString(top, "agent_id")
+	agent2, _ := jsonString(top, "agentId")
+	in.Subagent = agent != "" || agent2 != ""
+	event, _ := jsonString(top, "hook_event_name")
+	in.Skill = event == "PreSkillShellCommand"
+	in.ToolName, _ = jsonString(top, "tool_name")
+	if in.ToolName == "" || json.Unmarshal(top["tool_input"], &input) != nil || input == nil {
+		return in, false
+	}
+	// A number too big for a float64 is skipped with an error; the other values still decode.
+	json.Unmarshal(top["tool_input"], &in.Args)
+
+	need := func(key string) bool {
+		_, ok := jsonString(input, key)
+		return ok
+	}
+	switch in.ToolName {
+	case "Bash":
+		in.Command, ok = jsonString(input, "command")
+		return in, ok
+	case "Monitor": // a command, or else a WebSocket watch
+		var isCmd bool
+		in.Command, isCmd = jsonString(input, "command")
+		if !isCmd && jsonSet(input, "command") {
+			return in, false
+		}
+		if in.Command != "" {
+			return in, true
+		}
+		if !jsonSet(input, "ws") {
+			return in, isCmd
+		}
+		var ws map[string]json.RawMessage
+		if json.Unmarshal(input["ws"], &ws) != nil {
+			return in, false
+		}
+		in.WSURL, ok = jsonString(ws, "url")
+		return in, ok
+	case "Edit", "Write", "MultiEdit":
+		return in, need("file_path")
+	case "NotebookEdit":
+		return in, need("notebook_path")
+	case "WebFetch":
+		return in, need("url")
+	case "WebSearch":
+		return in, need("query")
+	}
+	return in, true // other tools: every value in tool_input is scanned, whatever its type
+}
+
 func preToolUse(args []string) int {
 	data, err := io.ReadAll(os.Stdin)
 	if err != nil {
-		return 0
+		return blockUnreadable("", os.Stderr)
 	}
 	self, _ := os.Executable()
 	return preToolUseRun(data, self, rtkHook, os.Stdout, os.Stderr)
@@ -173,23 +277,9 @@ func preToolUse(args []string) int {
 // finishes last (measured on 2.1.311), so this hook runs `rtk hook claude` itself instead of
 // racing it, and SQL clients get the PII wrap rather than rtk's rewrite.
 func preToolUseRun(data []byte, self string, rtk func([]byte) ([]byte, []byte, int), stdout, stderr io.Writer) int {
-	var in struct {
-		Event     json.RawMessage `json:"hook_event_name"` // raw: an odd value must not stop the guards
-		SessionID string          `json:"session_id"`
-		ToolUseID string          `json:"tool_use_id"`
-		Cwd       string          `json:"cwd"`
-		ToolName  string          `json:"tool_name"`
-		AgentID   string          `json:"agent_id"`
-		AgentID2  string          `json:"agentId"`
-		ToolInput struct {
-			Command string `json:"command"`
-			// A Monitor WebSocket watch. Raw, because another tool's parameter of the same
-			// name may have any shape, and that must not fail the parse of the whole input.
-			WS json.RawMessage `json:"ws"`
-		} `json:"tool_input"`
-	}
-	if json.Unmarshal(data, &in) != nil {
-		return 0
+	in, ok := readHookInput(data)
+	if !ok {
+		return blockUnreadable(in.SessionID, stderr)
 	}
 	home, _ := os.UserHomeDir()
 	xdg := os.Getenv("XDG_CONFIG_HOME")
@@ -197,14 +287,10 @@ func preToolUseRun(data []byte, self string, rtk func([]byte) ([]byte, []byte, i
 	observe := observeOn(settingEnv("OBSERVE"))
 	// Monitor runs a shell command like Bash does. PreSkillShellCommand is the command a
 	// skill injects as it loads: it arrives as Bash, and can be refused but never changed.
-	monitor := in.ToolName == "Monitor" && in.ToolInput.Command != ""
-	skill := string(in.Event) == `"PreSkillShellCommand"`
+	monitor := in.ToolName == "Monitor" && in.Command != ""
+	skill := in.Skill
 	if in.ToolName != "Bash" && !monitor {
-		var raw struct {
-			ToolInput map[string]any `json:"tool_input"`
-		}
-		json.Unmarshal(data, &raw)
-		if d, ok := rulesFileToolDeny(in.ToolName, raw.ToolInput, in.Cwd, home, xdg); ok && !off["pii"] {
+		if d, ok := rulesFileToolDeny(in.ToolName, in.Args, in.Cwd, home, xdg); ok && !off["pii"] {
 			if observe {
 				logGuardEvent(in.SessionID, wouldKind(d), d.Rule)
 				emitContext(stdout, "PreToolUse", observeNote([]decision{d}))
@@ -214,12 +300,12 @@ func preToolUseRun(data []byte, self string, rtk func([]byte) ([]byte, []byte, i
 			fmt.Fprintln(stderr, d.Msg)
 			return d.Exit
 		}
-		if d, ok := settingsFileToolDecision(in.ToolName, raw.ToolInput, in.Cwd, home); ok {
+		if d, ok := settingsFileToolDecision(in.ToolName, in.Args, in.Cwd, home); ok {
 			recordAsk(in.SessionID, in.ToolUseID, d.Rule)
 			emitAsk(stdout, "PreToolUse", d.Msg)
 			return 0
 		}
-		if d, ok := secretFileToolDecision(in.ToolName, raw.ToolInput, in.Cwd, home, xdg); ok {
+		if d, ok := secretFileToolDecision(in.ToolName, in.Args, in.Cwd, home, xdg); ok {
 			if d.Ask {
 				recordAsk(in.SessionID, in.ToolUseID, d.Rule)
 				emitAsk(stdout, "PreToolUse", d.Msg)
@@ -229,12 +315,9 @@ func preToolUseRun(data []byte, self string, rtk func([]byte) ([]byte, []byte, i
 			}
 			return d.Exit
 		}
-		d, ok := egressToolDecision(in.ToolName, raw.ToolInput, in.Cwd)
-		var ws struct {
-			URL string `json:"url"`
-		}
-		if in.ToolName == "Monitor" && json.Unmarshal(in.ToolInput.WS, &ws) == nil && ws.URL != "" {
-			d, ok = egressScan(ws.URL, "the Monitor WebSocket url"), true
+		d, ok := egressToolDecision(in.ToolName, in.Args, in.Cwd)
+		if in.WSURL != "" {
+			d, ok = egressScan(in.WSURL, "the Monitor WebSocket url"), true
 		}
 		if ok && d.Ask && !off["egress"] {
 			if observe && !enforcedAlways[d.Rule] {
@@ -247,14 +330,14 @@ func preToolUseRun(data []byte, self string, rtk func([]byte) ([]byte, []byte, i
 			return 0
 		}
 		// Allowed: add what memory knows about the file. "" leaves the hook silent.
-		if t := memdToolLookup(in.ToolName, raw.ToolInput, in.Cwd, in.AgentID != "" || in.AgentID2 != ""); t != "" {
+		if t := memdToolLookup(in.ToolName, in.Args, in.Cwd, in.Subagent); t != "" {
 			emitContext(stdout, "PreToolUse", t)
 		}
 		return 0
 	}
 	env := &guardEnv{Now: time.Now(), Session: in.SessionID, Cwd: in.Cwd, Home: home, Self: self, XDGConfig: xdg, State: newFileState(in.SessionID), GitUnpushed: gitUnpushed, Off: off, Observe: observe,
 		OtherEdits: func(self string, now time.Time) []otherSession { return liveOtherSessions(self, now, sweepWindow) }, GitStatus: gitStatusOf}
-	d := decide(env, in.ToolInput.Command)
+	d := decide(env, in.Command)
 	switch {
 	case d.Ask:
 		if skill { // an ask refuses a skill's command: nothing is left pending
@@ -265,7 +348,7 @@ func preToolUseRun(data []byte, self string, rtk func([]byte) ([]byte, []byte, i
 		recordAsk(in.SessionID, in.ToolUseID, d.Rule)
 		// An approved ask runs the command, so it is masked like any other: one command can
 		// ask for one part and print a secret or client data in another.
-		if cmd, masked, pii := maskCommand(env, in.ToolInput.Command, self, off); masked || pii {
+		if cmd, masked, pii := maskCommand(env, in.Command, self, off); masked || pii {
 			logMasks(in.SessionID, masked, pii)
 			note := ""
 			if masked {
@@ -298,18 +381,14 @@ func preToolUseRun(data []byte, self string, rtk func([]byte) ([]byte, []byte, i
 		}
 	}
 	if memdShellLookup() {
-		var raw struct {
-			ToolInput map[string]any `json:"tool_input"`
-		}
-		json.Unmarshal(data, &raw)
-		if t := memdToolLookup("Bash", raw.ToolInput, in.Cwd, in.AgentID != "" || in.AgentID2 != ""); t != "" {
+		if t := memdToolLookup("Bash", in.Args, in.Cwd, in.Subagent); t != "" {
 			if ctxOut != "" {
 				ctxOut += "\n\n"
 			}
 			ctxOut += t
 		}
 	}
-	cmd, masked, pii := maskCommand(env, in.ToolInput.Command, self, off)
+	cmd, masked, pii := maskCommand(env, in.Command, self, off)
 	if skill && (pii || masked) {
 		logGuardEvent(in.SessionID, "block", "skill-shell:unmaskable")
 		fmt.Fprintln(stderr, skillMaskMsg)
@@ -326,7 +405,7 @@ func preToolUseRun(data []byte, self string, rtk func([]byte) ([]byte, []byte, i
 	var code int
 	// A skill's command cannot be rewritten, and rtk's condensed output would hold back a
 	// Monitor command's lines, so neither goes to rtk.
-	if !monitor && !skill && !gitRetargets(in.ToolInput.Command) {
+	if !monitor && !skill && !gitRetargets(in.Command) {
 		out, errOut, code = rtk(data)
 	}
 	stderr.Write(errOut) // exit 2: rtk's denial; exit 0: a note such as rtk missing
