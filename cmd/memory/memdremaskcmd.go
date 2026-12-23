@@ -99,7 +99,7 @@ func memRemaskTo(args []string, out, errOut io.Writer) int {
 	}
 	defer db.Close()
 	p, kept, err := applyRemask(ctx, db, dir)
-	if err != nil && kept == "" {
+	if err != nil && !errors.Is(err, errSwapNotSynced) {
 		return fail(fmt.Errorf("the database is unchanged: %w", err))
 	}
 	if p.empty() {
@@ -115,7 +115,7 @@ func memRemaskTo(args []string, out, errOut io.Writer) int {
 		backupPrefix+"*", backups, remaskBackupPrefix, backups, backupPrefix, backupSuffix)
 	fmt.Fprintln(out, "Masking finds known shapes of secrets, not every secret, and a second run may still change a few rows.")
 	if err != nil {
-		return fail(fmt.Errorf("the new database is in place, but the disk did not confirm it: %w", err))
+		return fail(err)
 	}
 	return 0
 }
@@ -123,15 +123,6 @@ func memRemaskTo(args []string, out, errOut io.Writer) int {
 // linkable finds out whether the old database can be kept as a second name, before the
 // daemon is stopped for it.
 func linkable(dir string) error {
-	live := filepath.Join(dir, "memory.duckdb")
-	fi, err := os.Lstat(live)
-	if err != nil {
-		return err
-	}
-	// The swap would replace the link, and leave the old text where it points.
-	if fi.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("%s is a symlink; put the database itself there first", live)
-	}
 	backups := filepath.Join(dir, backupDirName)
 	if err := os.MkdirAll(backups, 0o700); err != nil {
 		return err

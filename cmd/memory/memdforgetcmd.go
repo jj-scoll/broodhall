@@ -273,8 +273,9 @@ func memForgetTo(args []string, out, errOut io.Writer) int {
 		return notShown(p)
 	}
 	printForgetPlan(out, p, dir)
-	if err := applyForget(db, dir, p); err != nil {
-		return fail(fmt.Errorf("the database is unchanged (saved backups may already be without the text): %w", err))
+	swapErr := applyForget(db, dir, p)
+	if swapErr != nil && !errors.Is(swapErr, errSwapNotSynced) {
+		return fail(fmt.Errorf("the database is unchanged (saved backups may already be without the text): %w", swapErr))
 	}
 	db.Close()
 	os.Remove(filepath.Join(dir, forgetShownName))
@@ -292,6 +293,9 @@ func memForgetTo(args []string, out, errOut io.Writer) int {
 	fmt.Fprintln(out, "Not covered: copies of backups you made elsewhere, Claude Code's own transcripts, anything already sent to the model, and freed disk blocks.")
 	warnBadBackups(out, p)
 	sayNotGone(out, p)
+	if swapErr != nil {
+		return fail(swapErr)
+	}
 	return 0
 }
 

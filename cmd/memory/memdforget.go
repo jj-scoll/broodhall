@@ -777,6 +777,14 @@ func rewritePrecheck(dir string) (int64, error) {
 		os.Remove(f.Name())
 	}
 	live := filepath.Join(dir, "memory.duckdb")
+	l, err := os.Lstat(live)
+	if err != nil {
+		return 0, err
+	}
+	// The swap would replace the link, and leave the old text where it points.
+	if l.Mode()&os.ModeSymlink != 0 {
+		return 0, fmt.Errorf("%s is a symlink; put the database itself there first", live)
+	}
 	f, err := os.OpenFile(live, os.O_RDWR, 0)
 	if err != nil {
 		return 0, fmt.Errorf("the database is not writable: %w", err)
@@ -1072,7 +1080,11 @@ func applyForget(db *sql.DB, dir string, p *forgetPlan) (err error) {
 	return swapDatabase(dir, next)
 }
 
-// swapDatabase renames the finished file next over dir's database.
+// errSwapNotSynced is a swap that was done, but may not outlive a power cut.
+var errSwapNotSynced = errors.New("the new database is in place, but the disk did not confirm it")
+
+// swapDatabase renames the finished file next over dir's database. After any error but
+// errSwapNotSynced the old one is still there.
 func swapDatabase(dir, next string) error {
 	live := filepath.Join(dir, "memory.duckdb")
 	// A write-ahead log left beside either file would be replayed into the wrong database.
@@ -1091,10 +1103,14 @@ func swapDatabase(dir, next string) error {
 	if err := os.Rename(next, live); err != nil {
 		return err
 	}
-	if err := memdForgetStep("sync"); err != nil {
-		return err
+	err := memdForgetStep("sync")
+	if err == nil {
+		err = syncPath(dir)
 	}
-	return syncPath(dir)
+	if err != nil {
+		return fmt.Errorf("%w: %w", errSwapNotSynced, err)
+	}
+	return nil
 }
 
 // checkBytes searches the finished file itself. The word can also occur in the catalog (a
