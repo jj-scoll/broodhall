@@ -1,0 +1,2 @@
+- guardrails: a script of several lines (Python, Node and the like) that writes a Claude Code settings file now asks, and one that writes the PII rules file is blocked. A command that asks is still masked when you approve it. (#98)
+- guardrails: Claude now asks before changing guardrails' own installed files, writing a mod or a skills-directory plugin's hooks, or running `claude plugin install`, `disable` or `uninstall`. (#98)

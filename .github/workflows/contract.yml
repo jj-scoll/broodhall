@@ -1,0 +1,47 @@
+# The contract test (test/contract) runs the real Claude Code CLI against a stand-in Messages
+# API on loopback, with this checkout's plugins. No tokens and no login.
+#
+# Reading a failure:
+#   "Build the test" or "Harness check" fails: the harness broke, or the CLI no longer talks to
+#     the stand-in. Nothing was learned about the plugins.
+#   "Contract" fails for latest and passes for the minimum version: Claude Code changed.
+#   "Contract" fails for the minimum version: broodhall changed (on a PR), or the harness did.
+name: contract
+
+on:
+  pull_request:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  contract:
+    strategy:
+      fail-fast: false
+      matrix:
+        # The first is the minimum Claude Code the plugins support: keep it in step with ci.yml.
+        claude: ${{ fromJSON(github.event_name == 'pull_request' && '["2.1.317"]' || '["2.1.317", "latest"]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      CGO_ENABLED: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: npm install --global "@anthropic-ai/claude-code@${{ matrix.claude }}"
+      - run: claude --version
+      - name: Build the test
+        run: go test -tags contract -run '^$' ./test/contract/
+      - name: Harness check (no plugins)
+        run: go test -tags contract -count=1 -v -run '^TestHarness$' ./test/contract/
+      - name: Contract
+        run: go test -tags contract -count=1 -v -run '^TestContract$' ./test/contract/

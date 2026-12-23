@@ -1,3 +1,7 @@
+---
+description: "A Claude Code plugin that keeps notes on past sessions in a local DuckDB database and gives Claude search tools over them."
+---
+
 # Memory
 
 memory gives Claude Code a memory that lasts between sessions. A small local daemon reads
@@ -35,17 +39,21 @@ on [Privacy and redaction](privacy.md).
    `$CLAUDE_CONFIG_DIR`) and reads new transcript lines as they are written. So one database
    holds all your accounts, whichever account started the daemon. No hook is needed on each
    tool call. Secrets are masked as the lines are read.
-3. **Observations.** Each tool call is queued, and a worker asks Claude to write one
-   structured note about it: a type, a title, the facts, and the files read or changed. A
+3. **Observations.** Each tool call of the main session is queued, and a worker asks Claude
+   to write one structured note about it: a type, a title, the facts, and the files read or
+   changed. A subagent's own calls are not queued, apart from the report it hands back with
+   `SubagentHandback`, which gets one note. Tools on the skip list get none. A
    second worker writes a short summary of the session after each burst of turns, a minute
    after the first turn of the burst ends. If `claude` is missing or signed out, the
    calls stay queued and nothing is lost.
 4. **SessionStart context.** When a session starts, the hook prints a block of context for
-   the project: recent activity, open work items and, once, any handoff. It is capped at
+   the project: recent activity (the newest notes, and the latest summary, and latest
+   compaction summary, of each of the newest sessions), open work items and, once, any handoff. It is capped at
    about 9.5 KB.
 5. **Lookup before an edit.** Before `Edit`, `Write` or `NotebookEdit`, a PreToolUse hook
-   looks the file up and, if memory knows something about it, adds a short note (at most
-   1,500 bytes) to the tool call. It stays silent for files under 1,500 bytes, for
+   looks the file up and, if memory knows something about it from earlier sessions, adds a
+   short note (at most 1,500 bytes) to the tool call: up to three notes, the newest one and
+   then decisions and bug fixes before others. The session's own notes are left out. It stays silent for files under 1,500 bytes, for
    subagents, and when the lookup takes longer than 150 ms. It never blocks the call.
 6. **Compaction summaries.** When Claude Code compacts a session (`/compact` or automatic),
    a PostCompact hook runs `memory compact-capture`. It masks secrets in the summary and
@@ -69,7 +77,7 @@ on [Privacy and redaction](privacy.md).
 
 | Tool | Use |
 | --- | --- |
-| `search` | Search the notes, and the raw session records when no note matches. |
+| `search` | Search the notes, and the raw session records when no note matches. Without `orderBy`, the first page also shows up to three matching session summaries, on top of `limit`; `type="sessions"` lists them all. |
 | `timeline` | Notes around a given note or session, in time order. |
 | `get_observations` | Full text of notes, by ID. |
 | `get_tool_uses` | The recorded tool calls themselves, by ID. |
@@ -87,8 +95,24 @@ refuse credential files.
 
 Two `work_state_write` lists are special. `facts` keeps lasting facts about the project, and
 `user-facts` keeps facts for every project. Both appear at the start of every session. Write
-one key per fact, and null to delete it. An item can also carry a `work_product` field, the
+one key per fact, and null to delete it. The start block lists facts by when they were last
+written, newest first, within a fixed size, and names the ones that no longer fit. Each fact is
+cut at 240 characters there. The reply to a write says when something will not show. An item can also carry a `work_product` field, the
 URL or path of something it produced, which the [UI](ui-and-quack.md) shows with the item.
+A path in a temporary directory such as `/tmp` is stored, and the reply warns that the file
+will not last.
+
+An open item that names a pull request is compared with the local copy of origin's default
+branch (`origin/HEAD`, or else `origin/main` or `origin/master`) in the checkout the session is
+in. When every pull request it names has a merge or squash commit there (a subject ending
+`(#N)`, or `Merge pull request #N`) that no later revert took back, the start block and
+`work_state_read` show `[PR merged, close?]` after it. Nothing is closed for you, and nothing
+is fetched: a merge your checkout has not fetched yet is not seen, and a checkout without that
+branch marks nothing. An item counts as naming a pull request with a pull URL or `owner/repo#N`
+of this repository, `PR #N` or a list such as `PRs 63 and 64`, a `pr` field, or `#N` in text
+that also mentions merging. It is not marked when the text is unclear: it mentions another
+repository, fork or upstream, a revert or a re-land, a part (`1 of 3`) or a range of numbers.
+The mark reads only the words above, so check it before you close the item.
 
 ## Raw search
 
@@ -157,14 +181,16 @@ directory from where the plugin is installed. With `CLAUDE_CONFIG_DIR` set, use 
 Rules apply in that order, except that idle ranks above a model switch, since the entry had
 expired either way. Transcript times are when a block was written, not when the request
 started, so gaps near 5 minutes or 1 hour can be off. Subagent and observer turns are left
-out unless you pass `--include-sidechain`. Other flags: `--days N` (default 7, 0 for all
+out unless you pass `--include-sidechain`. Either way the scope line gives the observer's turns
+and cost on their own: that is what memory's own note writing comes to at list price. Other flags: `--days N` (default 7, 0 for all
 time), `--min-cache N` (tokens that count as large, default 20000), `--top N` (default 10).
 
 `memory cost` asks the running daemon for the report, so start a session first. With no
 daemon it prints ``memory cost: ... (is `memory serve` running?)`` and exits 1.
 
 Prices are a dated table in `cmd/memory/memdcost.go`. Models not in it count as $0 and are
-named in the report.
+named in the report. A newer version of a listed model counts as not in it: `claude-opus-5-6`
+has its own row, and a later `claude-opus-5` number would be unpriced until a row is added.
 
 ## Resume a session
 
@@ -270,6 +296,12 @@ Time depends on your disk and your history. On one machine, 5.3 GB of transcript
 files) took 26 to 34 minutes and made a database of about 1 GB. Plan on five to six minutes
 per GB.
 
+### After a long break
+
+On start the daemon reads on in the transcripts it was following and reaches back at most
+24 hours for new ones. Sessions written before that, after it last ran, are counted and
+reported once at the next session start. [Import](#import-past-sessions) records their text.
+
 ## Stale notes
 
 A note about a file is wrong once the file changes. When the daemon stores a note, it also
@@ -320,6 +352,10 @@ change `handoff_max_age_hours` in [Options](options.md). A resumed session neith
 uses it up. After a compaction, a handoff not yet shown appears only if it was written in the
 last 30 minutes, or within `handoff_max_age_hours` when that is shorter.
 
+When the local git log has commits newer than the handoff, one line says how many, and which
+of the pull requests the handoff names have merged into origin's default branch since, so the
+next session can check before it acts.
+
 ## It fails open
 
 Every hook exits 0, whatever goes wrong: no binary, a failed download, a bad checksum, an
@@ -328,6 +364,19 @@ longer than 3 seconds is killed and its output dropped. The session carries on w
 memory. That is the opposite of [guardrails](../guardrails/index.md), which blocks when it
 fails. The reason is the job: a guard that fails open protects nothing, but a memory that
 fails closed would stop your work for no gain.
+
+## When memory is not recording
+
+A session that cannot reach the daemon starts with one line that says so: why (the start
+error, or that the process is gone or its socket is), where the log is, and when the database
+was last written. Nothing is shown on a machine where memory never ran, or when the daemon is
+only slow.
+
+The daemon writes `daemon.json` (its pid, version and socket) into the state directory, so a
+session with a different `XDG_RUNTIME_DIR` still finds it, and it re-creates its socket if
+something deletes it. `daemon-error.json` holds the reason of the last failed start. When a
+write to the database fails (a full disk, for example), `GET /healthz` answers 503 and the
+UI shows the error until a write succeeds again.
 
 ## How a project is named
 
@@ -370,6 +419,36 @@ changed, so nothing else needs restoring. A daemon of this version recreates the
 at start and rebuilds aliases as directories are seen again, so to stay undone run the
 earlier release. Notes written under the new keys stay in the database but are invisible to
 that release.
+
+## Backups
+
+Once a day the daemon saves what cannot be rebuilt (notes, summaries, to-do lists, saved
+memories) to `backups/` in the state directory, as gzipped JSON lines. It keeps the newest
+seven and also the largest, so an emptied database cannot push out the copy that holds your
+notes. Prompts, replies and tool calls are not in them; [import](#import-past-sessions) reads
+those again while Claude Code still has the transcripts. `memory` is not on your `PATH`, so
+run it through the plugin's launcher:
+
+```sh
+m=$(ls -d ~/.claude/plugins/cache/broodhall/memory/*/ | sort -V | tail -1)
+sh "${m}scripts/run.sh" backup               # make a backup now
+sh "${m}scripts/run.sh" restore              # add back what the kept backups hold
+sh "${m}scripts/run.sh" restore FILE         # the same from one file
+```
+
+In a test on synthetic data a backup was about 8% of the database's size, so eight of them
+can take well over half as much space again as that data.
+
+Restore adds back every row the backups hold that the database lacks. It never changes or
+replaces a row. If the database is
+damaged and the daemon will not start:
+
+1. Move `memory.duckdb` (and `memory.duckdb.wal` if present) out of the state directory.
+2. Run `restore`.
+3. Run `import`.
+
+The backups are on the same disk as the database, so copy them elsewhere to survive a lost
+disk. [`forget`](privacy.md#forgetting) rewrites the kept backups, not your copies.
 
 ## Where data lives
 

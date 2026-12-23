@@ -1,3 +1,7 @@
+---
+description: "What the memory plugin stores, what it sends to Anthropic to write notes, and what it masks or never keeps."
+---
+
 # Privacy and redaction
 
 ## Do transcripts leave the machine?
@@ -5,7 +9,10 @@
 Yes, in one place. To write each note, the daemon runs `claude -p` as a child process, with
 `--model claude-haiku-5-5`, and passes the tool call on its standard input. That is the same
 `claude` command you use, on your `PATH`, signed in as you. The request goes to Anthropic
-like any other Claude request, and the usage counts against your account.
+like any other Claude request, and the usage counts against your account. With several accounts
+on one machine, every note is written through the account that started the daemon, so tool calls
+from one account can go through another; [Several accounts](options.md#several-accounts) shows how
+to fix which one.
 
 The same command writes the session summaries, and for those it sends your prompts and the
 titles of the session's notes (see [What is sent](#what-is-sent)).
@@ -214,9 +221,97 @@ It matches patterns. It is not a data-loss filter.
 - Store nothing for a directory with `capture_exclude_dirs`.
 - Keep only tool names for a directory with `capture_names_only_dirs`, or for everything with
   `capture_tools` (see [Options](options.md)).
-- Stop the daemon, or uninstall the plugin ([Uninstall](../guide/uninstall.md)). With the
-  daemon stopped, nothing is read and nothing is sent.
+- Disable or uninstall the plugin ([Uninstall](../guide/uninstall.md)). The daemon stops
+  about ten minutes later (see [Turning it off](#turning-it-off)). With the daemon stopped,
+  nothing is read and nothing is sent.
 - Delete the state directory to remove what is already stored.
+
+## Turning it off
+
+The daemon reads Claude Code's settings and stops when they say the plugin is off: the
+account that installed it has `enabledPlugins["memory@..."]` set to `false`, or no longer
+lists the plugin, no hook has called for ten minutes, and nothing else enables it (another
+`~/.claude*` account, the project settings of a session from the last week, or managed
+settings). When any of these settings files is there and cannot be read or parsed it keeps running, because a wrong stop would
+lose recording. The reason is written to `memory.log`. A daemon run from a local build never
+stops this way. To stop at once, run `pkill -f 'memory serve'`.
+
+Turning the plugin on again starts the daemon with the next session. It then reads on in the
+transcripts it was already following, including lines written while it was off; use
+[forget](#forgetting) for anything that should not be there.
+
+## Forgetting
+
+`forget` removes recorded text. `memory` is not on your `PATH`, so run it through the
+plugin's launcher, in a terminal outside Claude Code:
+
+```sh
+m=$(ls -d ~/.claude/plugins/cache/broodhall/memory/*/ | sort -V | tail -1)
+sh "${m}scripts/run.sh" forget --session 8f3a21c4          # one session, by id or unique prefix
+sh "${m}scripts/run.sh" forget --project github.com/me/app # one project
+sh "${m}scripts/run.sh" forget --match 'the text'          # every record holding this text, any case
+```
+
+It only shows what it would remove, with an estimate of the disk and time it needs. Add
+`--yes` to remove it. `--yes` removes only what a preview has shown: if there is more by
+then, it prints the new list and removes nothing until you run it again.
+
+- `--session` takes the session, its forks and the forks of those.
+- `--project` takes the rows of that one project, and names the project it resolved to. A
+  name that fits several projects lists them and removes nothing. In a session that also
+  wrote for another project, or wrote a fact for every project, only this project's rows go.
+- `--match` reads prompts, replies, tool input and output, notes, summaries and to-do values,
+  and removes the rows that hold the text. Where it was recorded (branch, directory, file
+  path, model, project name) is not searched for removal: matches there are reported and
+  stay.
+
+Before it stops the daemon it checks that the search extension loads, that the files are
+writable and that the disk has room. It then copies the database, deletes from the copy,
+writes what is left into a second new file, checks every table's row count and the text,
+and only then renames it over the old one. If anything fails, including a full disk, the old
+database is left as it was. It also rewrites the daemon log, removes waiting compaction
+captures and half-written backups that hold the text, and rewrites every kept
+[backup](index.md#backups) without it. A backup that cannot be read is left as it is and
+named in a warning. The daemon is not restarted from your terminal, which lacks the settings
+Claude Code gives it; the next Claude Code session you start runs it again.
+
+A preview stands for one hour and for the database it read. If the text stays anywhere the
+command can see, the run ends with a line starting `The text is NOT gone:` that names it: a
+column saying where something was recorded, the same column in a saved backup, or a file copy
+under `deliverables/` in the state directory, which older releases saved and which is yours to
+delete. Log lines holding the text are removed. A forget that is killed can leave a full copy
+of the database in `forget.tmp` in the state directory until the next forget or the next
+daemon start.
+
+It asks for free space of about four times the database's size, plus the largest backup.
+Memory is stopped while it runs. Measured on synthetic data on one busy machine, so treat
+both as rough:
+
+| Notes | Database | Preview | `--yes` | Extra disk at its peak |
+|---|---|---|---|---|
+| 10,000 | 21 MB | 1 s | 12 s | 69 MB (3.2 times) |
+| 40,000 | 60 MB | 4 s | 41 s | 195 MB (3.3 times) |
+
+A second test with 40,000 observations took 1 min 53 s, most of it rebuilding the search
+indexes. The estimate the preview prints leans to the slow side.
+
+What was forgotten is listed by id, without text, so that tailing and import do not read it
+in again. A forgotten session stays forgotten even if you continue it.
+
+It does not reach:
+
+- Claude Code's own transcripts under `~/.claude*/projects`, which hold the same text unmasked.
+- What was already sent to Claude to write notes.
+- Freed disk blocks of the old files, copies of backups you made elsewhere, and filesystem
+  snapshots.
+- With `--match`: text in a transcript that memory has not read yet, a paraphrase in a note,
+  and the columns named above. Use `--session` to remove a whole conversation.
+- With `--session` or `--project`, once the database no longer knows the session (after a
+  lost database, for example): the backups that still hold it. Use `--match` for those.
+- A rollback to an older version of the plugin: it ignores the list of what was forgotten,
+  so it can read that text in again from Claude Code's transcripts.
+
+Nothing is ever forgotten or expired automatically.
 
 ## What is stored
 

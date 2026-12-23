@@ -321,13 +321,11 @@ func TestTeamInitRejectsEmptyDomainList(t *testing.T) {
 }
 
 func TestTeamInitNotesRtkNeedsInstall(t *testing.T) {
-	for _, args := range [][]string{{"-plugins", "guardrails,rtk"}, {"-managed", "-plugins", "rtk"}} {
-		_, errw, code := runTeamInit(t, args...)
-		if code != 0 || !strings.Contains(errw, "claude plugin install rtk@broodhall") {
-			t.Errorf("%v: exit %d; stderr should say rtk needs `claude plugin install rtk@broodhall`:\n%s", args, code, errw)
-		}
+	_, errw, code := runTeamInit(t, "-plugins", "guardrails,rtk")
+	if code != 0 || !strings.Contains(errw, "claude plugin install rtk@broodhall") {
+		t.Errorf("exit %d; stderr should say rtk needs `claude plugin install rtk@broodhall`:\n%s", code, errw)
 	}
-	_, errw, _ := runTeamInit(t)
+	_, errw, _ = runTeamInit(t)
 	if strings.Contains(errw, "rtk") {
 		t.Errorf("default plugin set has no rtk, but stderr mentions it:\n%s", errw)
 	}

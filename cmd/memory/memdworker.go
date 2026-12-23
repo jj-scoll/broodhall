@@ -58,6 +58,7 @@ func withWrite(fn func() error) error {
 		memdWriteMu.Lock()
 		err = fn()
 		memdWriteMu.Unlock()
+		noteWrite(err)
 		if err == nil || !isTxConflict(err) {
 			return err
 		}

@@ -94,7 +94,7 @@ func TestEgressToolDecision(t *testing.T) {
 	}{
 		{"mail to a client", "mcp__claude_ai_Gmail__send_message", map[string]any{"to": "jane@acme-client.com", "body": "hi"}, "ask:egress:email"},
 		{"mail to a colleague", "mcp__claude_ai_Gmail__send_message", map[string]any{"to": "alex@corp.example", "body": "hi"}, "allow"},
-		{"search is not a send", "mcp__claude_ai_Gmail__search_threads", map[string]any{"query": "from:jane@acme-client.com"}, "none"},
+		{"an address in a search is not a send", "mcp__claude_ai_Gmail__search_threads", map[string]any{"query": "from:jane@acme-client.com"}, "allow"},
 		{"teams thread id", "mcp__claude_ai_Microsoft_365__teams_send_chat_message", map[string]any{"chat_id": "19:abc123@unq.gbl.spaces", "content": "done"}, "allow"},
 		{"secret in a jira issue", "mcp__claude_ai_Atlassian_Rovo__createJiraIssue", map[string]any{"description": "use " + token}, "ask:egress:secret"},
 		{"phone nested in a batch", "mcp__claude_ai_Claude_Docs__batch", map[string]any{"batch": []any{map[string]any{"text": "call (555) 123-4567"}}}, "ask:egress:phone"},

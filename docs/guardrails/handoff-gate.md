@@ -72,8 +72,13 @@ Context is at 250000 tokens (handoff threshold 240000). When this turn ends, a b
 ```
 
 The threshold is the `handoff_tokens` [option](options.md#handoff_tokens). When that is empty
-it is 80% of `CLAUDE_CODE_AUTO_COMPACT_WINDOW`, which is 240000 for the default window of
-300000.
+it is 80% of `CLAUDE_CODE_AUTO_COMPACT_WINDOW`, or of 300000 when that is unset, which gives
+240000.
+
+The variable is the only place the gate reads the compaction window from. It does not see a
+window set with `/autocompact`, the `autoCompactWindow` setting or `--autocompact`. When such
+a window is below the threshold, Claude Code compacts first and no handoff is written.
+`compact-guard` reports that case [when it happens](#compact-guard).
 
 The gate passes, with no output, when the stop already follows a block from a `Stop` hook,
 when the session id is not a plain id, when the transcript cannot be read or holds no usage
@@ -106,6 +111,17 @@ more is blocked once, with a message that points at `/memory:handoff` and `/clea
 `/compact` again and it goes through. An automatic compaction is never blocked, because
 blocking one that recovers from a context-limit error makes the request fail.
 
+On an automatic compaction of the main session, when the gate has never fired in it and the
+context is below the threshold, the hook leaves one note for the
+[receipt](receipt.md), once per session:
+
+```text
+handoff gate: Claude Code compacted this session at about 160000 tokens, before the handoff threshold of 240000, so no handoff was written. To get one first, raise the compaction window or set the guardrails handoff_tokens option below it.
+```
+
+It stays silent when the context had already passed the threshold, which happens when one long
+turn crosses it with no `Stop` in between.
+
 Every compaction that is allowed adds one to the count and removes the gate's mark, so the
 gate fires again when the context next passes the threshold. It also deletes the session's
 `read-dedup` ledger, so a file read before the compaction gets no "already read" note after it.
@@ -114,7 +130,8 @@ gate fires again when the context next passes the threshold. It also deletes the
 
 The hooks keep small files named after the session id in the `claude-handoff` directory of
 the plugin's data directory: `<id>.gate`, `<id>.autoclear`, `<id>.rearm`, `<id>.claimed`,
-`<id>.compacts` and `<id>.compact-blocked`, plus one `writer.log` for all sessions. The other
+`<id>.compacts`, `<id>.compact-blocked`, `<id>.gated` (the gate has fired at some point) and
+`<id>.gate-missed` (the note above was left), plus one `writer.log` for all sessions. The other
 guards keep their per-session files in the same directory: `<id>.guard`, `<id>.events`,
 `<id>.ask.*`, `<id>.edits` and `<id>.retry`. The read-dedup ledger is
 `/tmp/claude-readcache-<id>`. Set

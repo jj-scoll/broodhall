@@ -528,3 +528,38 @@ func TestMemdExcludedOwnTranscriptGone(t *testing.T) {
 		})
 	}
 }
+
+// The report a subagent hands back is queued like a parent's call. One from a subagent that
+// ran in a listed directory is dropped, one from its sibling elsewhere still goes out.
+func TestMemdExcludedSubagentReportIsDropped(t *testing.T) {
+	exclCapture(t, nil, nil)
+	e := newTailEnv(t, "")
+	tailAppend(t, e.path("s.jsonl"), exclTurn("s", "/work/app", "A", 0))
+	tailScan(t, e.tailer())
+	if err := os.MkdirAll(filepath.Dir(e.path("s/subagents/agent-1.jsonl")), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for file, turn := range map[string]string{"agent-1": exclTurn("s", "/work/private", "S", 10), "agent-2": exclTurn("s", "/work/app", "K", 20)} {
+		tailAppend(t, e.path("s/subagents/"+file+".jsonl"), strings.ReplaceAll(turn, `"name":"Bash"`, `"name":"SubagentHandback"`))
+	}
+	tailScan(t, e.tailer())
+	if n := tailCount(t, e.db, "SELECT count(*) FROM queue WHERE state = 'queued'"); n != 3 {
+		t.Fatalf("queued = %d, want the parent's call and two reports: %s", n, exclStored(t, e.db))
+	}
+	exclCapture(t, []string{"/work/private"}, nil)
+	var got []string
+	for {
+		it, err := claimNext(e.db, memdNow(), time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if it == nil {
+			break
+		}
+		got = append(got, it.ToolUseID)
+	}
+	slices.Sort(got)
+	if strings.Join(got, ",") != "toolA,toolK" {
+		t.Errorf("claimed %v, want toolA and toolK", got)
+	}
+}

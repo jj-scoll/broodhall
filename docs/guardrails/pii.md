@@ -78,7 +78,9 @@ honored by [Egress](egress.md) but not here: the mask only skips exact addresses
 
 Gaps: SQL run inside `bash -c`, a script, `ssh` or `ssm`; `psql -H`, `-o` or `-P format=...`, and a
 `\pset format` or `\pset tuples_only` inside a psql script, which get value masking only; and
-output written to a file and read later.
+output written to a file and read later. A SQL client run through a container (`docker exec`,
+`docker compose exec`, `kubectl exec`) is not masked, and neither are clients other than the
+ones listed above, such as `mysql`, `sqlite3`, `bq` and `snow`.
 
 ### duckdb dot-commands: BLOCK
 

@@ -32,8 +32,11 @@ compact-guard hook clears them), so the first read of a file after a compaction 
 ### A large read: NOTE, then BLOCK
 
 This applies to a `Read` that gives no `limit`. The guard estimates what the read would put in
-the conversation: the size of the first 2000 lines of the file (all a whole-file `Read`
-returns) in bytes, divided by four.
+the conversation: the size of the first 2000 lines of the file in bytes, divided by four. Claude
+Code itself now stops a `Read` at a
+[token limit](https://code.claude.com/docs/en/tools-reference#large-files), not at a number of
+lines. The guard still counts 2000 lines, so for a longer file its figure can be lower than what the
+read returns.
 
 | Estimate | Answer |
 | --- | --- |

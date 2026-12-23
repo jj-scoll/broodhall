@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -56,7 +57,7 @@ func memRequest(method, sock, path string, budget time.Duration) (int, []byte, e
 	defer cancel()
 	cl := &http.Client{Transport: &http.Transport{
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return (&net.Dialer{}).DialContext(ctx, "unix", sock)
+			return memdDial(ctx, sock)
 		},
 		DisableKeepAlives: true,
 	}}
@@ -81,8 +82,11 @@ var memdProjectKey = projectKey
 
 // memdLookup asks the daemon for what memory knows about path. 150 ms for dial, request and
 // read; any error gives "". A var so tests never need a daemon.
-var memdLookup = func(path, project string) string {
+var memdLookup = func(path, project, session string) string {
 	q := "/by-file?path=" + url.QueryEscape(path) + "&project=" + url.QueryEscape(project)
+	if session != "" {
+		q += "&session_id=" + url.QueryEscape(session)
+	}
 	b, err := memGet(memdSockPath(), q, memLookupBudget)
 	if err != nil {
 		return ""
@@ -102,7 +106,7 @@ func memdProjectDir(cwd string) string {
 // memdLookupFile returns the memory text for file, or "". It never blocks the hook past
 // memLookupBudget (projectKey included: a cold one forks git), and skips subagent calls and
 // files that are missing, not regular or under memLookupMinSize.
-func memdLookupFile(cwd, file string, subagent bool) string {
+func memdLookupFile(cwd, file, session string, subagent bool) string {
 	if subagent || file == "" {
 		return ""
 	}
@@ -117,7 +121,7 @@ func memdLookupFile(cwd, file string, subagent bool) string {
 	res := make(chan string, 1)
 	// Read the vars here: a goroutine that outlives the budget must not touch them later.
 	lookup, pk, dir := memdLookup, memdProjectKey, memdProjectDir(cwd)
-	go func() { res <- lookup(abs, pk(dir)) }()
+	go func() { res <- lookup(abs, pk(dir), session) }()
 	t := time.NewTimer(memLookupBudget)
 	defer t.Stop()
 	select {
@@ -195,7 +199,7 @@ func memdShellFile(tool string, input map[string]any, cwd string) string {
 
 // memdToolLookup is the lookup for one allowed tool call: Edit/Write/NotebookEdit by
 // file_path (notebook_path), and, only with MEMORY_LOOKUP_SHELL=1, Bash/Grep/Glob.
-func memdToolLookup(tool string, input map[string]any, cwd string, subagent bool) string {
+func memdToolLookup(tool string, input map[string]any, cwd, session string, subagent bool) string {
 	if subagent {
 		return ""
 	}
@@ -214,7 +218,7 @@ func memdToolLookup(tool string, input map[string]any, cwd string, subagent bool
 		}
 		file = memdShellFile(tool, input, cwd)
 	}
-	return memdLookupFile(cwd, file, false)
+	return memdLookupFile(cwd, file, session, false)
 }
 
 // memContext is `memory context`: the SessionStart hook. Any error prints an empty
@@ -242,6 +246,7 @@ func memContext(args []string) int {
 	}
 	ch := make(chan res, 1)
 	sock, pk, dir := memdSockPath(), memdProjectKey, memdProjectDir(in.Cwd)
+	connectBy := time.Now().Add(memContextConnectWait)
 	go func() {
 		q := "/context?project=" + url.QueryEscape(pk(dir)) + "&cwd=" + url.QueryEscape(dir)
 		if in.Source != "" {
@@ -250,13 +255,34 @@ func memContext(args []string) int {
 		if in.SessionID != "" {
 			q += "&session_id=" + url.QueryEscape(in.SessionID)
 		}
-		b, err := memGet(sock, q, memContextBudget)
-		ch <- res{b, err}
+		for {
+			status, b, err := memGetStatus(sock, q, memContextBudget)
+			var op *net.OpError
+			if errors.As(err, &op) && op.Op == "dial" && time.Now().Before(connectBy) {
+				time.Sleep(50 * time.Millisecond)
+				continue
+			}
+			if err == nil && status != http.StatusOK {
+				b = nil
+			}
+			ch <- res{b, err}
+			return
+		}
 	}()
 	t := time.NewTimer(memContextBudget)
 	defer t.Stop()
 	select {
 	case r := <-ch:
+		// A slow daemon is busy, not gone: say nothing for a timeout.
+		var ne net.Error
+		if r.err != nil && !(errors.As(r.err, &ne) && ne.Timeout()) {
+			if note := memdDownNotice(memdDir(), time.Now()); note != "" {
+				b, _ := json.Marshal(map[string]any{"systemMessage": note,
+					"hookSpecificOutput": map[string]string{"hookEventName": "SessionStart", "additionalContext": note}})
+				fmt.Println(string(b))
+				return 0
+			}
+		}
 		if r.err != nil || len(r.b) == 0 {
 			return empty()
 		}

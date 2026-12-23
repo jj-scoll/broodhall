@@ -1,8 +1,15 @@
+---
+description: "Give a team the broodhall plugins through project or managed settings, and what each person still has to run."
+---
+
 # Roll out to a team
 
-Give a team the broodhall marketplace and plugins without each person typing the install
-commands. There are two routes. Use a project file for one repository, and managed settings
-for the whole organisation.
+Give a team the broodhall marketplace and plugins. There are two routes:
+
+| Route | Reaches | Who installs the plugins |
+| --- | --- | --- |
+| A settings file in the repository | Everyone who works in that repository | Each person runs one command per plugin, once |
+| Managed settings | Every machine that gets the policy | Claude Code, at the start of the next session |
 
 `guardrails team-init` prints the block for you. It prints only JSON on stdout, so you can
 redirect it. It says where to paste on stderr. Install guardrails and start one session
@@ -36,15 +43,35 @@ Merge the result into `.claude/settings.json` in the repository and commit it:
 }
 ```
 
-Each teammate accepts the folder trust prompt once. Claude Code then registers the marketplace
-and installs the plugins that live in this repository: guardrails, memory and context-guard.
-Until they accept it, the marketplace entry is ignored.
+Each teammate then does this once per clone:
 
-!!! warning "rtk is not installed this way"
-    rtk comes from another repository. Claude Code does not install a plugin from an external
-    source on the strength of repository settings alone. If you add `-plugins guardrails,rtk`,
-    each person must also run `claude plugin install rtk@broodhall` once. Until they do, Claude
-    Code reports that rtk is enabled in project settings but not installed.
+1. Start Claude Code in the repository and accept the folder trust prompt. Claude Code registers
+   the marketplace. Until they accept it, the marketplace entry is ignored.
+2. Install the plugins, in a shell from the repository:
+
+    ```sh
+    claude plugin install guardrails@broodhall --scope project
+    claude plugin install memory@broodhall --scope project
+    claude plugin install context-guard@broodhall --scope project
+    ```
+
+3. Start a new session.
+
+`team-init` prints these commands on stderr for the plugins you picked, so you can paste them
+into your onboarding notes.
+
+!!! warning "The settings file alone protects nobody"
+    A repository can enable a plugin, but Claude Code does not install it from that. Until a
+    teammate runs the install command, guardrails does not run in their sessions. The only sign
+    is a line ending in `isn't installed here` on the **Errors** tab of `/plugin`. To check a
+    machine, run `claude plugin list` in the repository. If every session must have the guards,
+    use managed settings.
+
+In CI, or any other `claude -p` run, set `CLAUDE_CODE_SYNC_PLUGIN_INSTALL=1`. Claude Code
+otherwise installs plugins in the background, and the first turn can start without them. The
+repository's marketplace entry also needs a folder whose trust prompt was accepted. This is from
+the Claude Code docs; we have not tested it with these plugins. See
+[Where the plugins run](where-it-runs.md) for what a guard's question does when nobody is there.
 
 - `extraKnownMarketplaces` maps a marketplace name to a `source` and an optional
   `autoUpdate`. The `github` source takes `repo`. Other sources are `git` (a `url`), `url`,
@@ -57,7 +84,8 @@ Until they accept it, the marketplace entry is ignored.
 - Pick plugins with `-plugins`, for example `-plugins guardrails,memory`. The names are
   `guardrails`, `memory`, `context-guard` and `rtk`.
 
-The same block works in your own `~/.claude/settings.json`.
+The same block works in your own `~/.claude/settings.json`. There Claude Code downloads the
+plugins itself.
 
 ## The whole organisation
 
@@ -133,5 +161,7 @@ The key names and shapes come from the Claude Code docs:
 - [Settings reference: extraKnownMarketplaces](https://code.claude.com/docs/en/settings-reference#extraknownmarketplaces)
 - [Settings reference: enabledPlugins](https://code.claude.com/docs/en/settings-reference#enabledplugins)
 - [Settings reference: pluginConfigs](https://code.claude.com/docs/en/settings-reference#pluginconfigs)
+- [Manage plugins for your organization](https://code.claude.com/docs/en/plugins/org#require-plugins-per-repository),
+  for who has to install what, and for `CLAUDE_CODE_SYNC_PLUGIN_INSTALL`
 - [Deploy managed settings](https://code.claude.com/docs/en/managed-settings)
 - [Plugin loading reference](https://code.claude.com/docs/en/plugins/loading)

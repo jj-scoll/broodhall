@@ -320,7 +320,10 @@ func settingsGuard(env *guardEnv, cmd string) decision {
 	mentions := func(s string) bool {
 		return slices.ContainsFunc(quick, func(q string) bool { return strings.Contains(s, q) })
 	}
-	if !mentions(cmd) {
+	if claudePluginCall(cmd) {
+		return decision{Ask: true, Rule: "settings:claude-plugin", Msg: pluginCmdMsg}
+	}
+	if !mentions(cmd) && !protectedDirCwd(env.Cwd, env.Home) {
 		// The text may spell the path another way ($'...', base64 | sh): read what runs.
 		cmds, _ := parseShell(cmd)
 		if !slices.ContainsFunc(cmds, func(c simpleCmd) bool {
@@ -378,38 +381,65 @@ func settingsGuard(env *guardEnv, cmd string) decision {
 		}
 	}
 	dirRef = dirRef || isClaudeDir(cwd, env.Home)
+	cmds, parsed := parseShell(cmd)
+	copiesOut := false
+	// writeOp names how cmd writes a file isFile matches or a directory isDir matches.
+	writeOp := func(isFile, isDir func(string) bool) string {
+		judge := func(seg string) string {
+			if op := fileWriteOp(seg, isFile, isDir); op != "rmdir" && (op != "find" || findWrites(seg) && !(copiesOut && findCopiesOut(seg, isDir))) {
+				return op
+			}
+			return ""
+		}
+		// Per segment, so a pass below can't hide a write later in the command. rmdir removes
+		// only empty directories, and find writes only with -delete or a writing -exec
+		// (guard-replay: `rmdir .claude/worktrees .claude`, `find ~/.claude -exec ls -l {} \;`).
+		for i, seg := range segs {
+			cwd, lost = cwds[i], losts[i]
+			if op := judge(seg); op != "" {
+				return op
+			}
+		}
+		// The same test on each command's argv as the shell passes it (parseShell), the words
+		// the rm -rf ~ rule reads: \rm, r''m and a line-continued rm are rm here. Relative
+		// paths are read from the session cwd, and also under ~ from the first cd on.
+		if parsed {
+			cwd, lost = env.Cwd, false
+			for _, c := range cmds {
+				seg := strings.Join(c.Words, " ")
+				for _, r := range c.Redirs {
+					seg += " " + r.Op + " " + r.Target
+				}
+				lost = lost || cdWordRE.MatchString(seg)
+				if op := judge(seg); op != "" {
+					return op
+				}
+			}
+		}
+		// A whole interpreter script, judged as one piece (scriptwrite.go).
+		cwd, lost = env.Cwd, cdWordRE.MatchString(cmd)
+		if scriptWrites(cmd, func(tok, script string) bool {
+			return isFile(tok) || strings.Contains(script, "CLAUDE_CONFIG_DIR") && isFile(filepath.Join(claudeConfigEnv(env.Home), tok))
+		}) {
+			return "interpreter"
+		}
+		return ""
+	}
 	isFile := func(tok string) bool {
 		return is(tok, isSettingsPath) || tok != "" && dirRef && settingsNameRE.MatchString(tok)
 	}
-	isDir := func(tok string) bool { return is(tok, isClaudeDir) }
-	// Per segment, so a pass below can't hide a write later in the command. rmdir removes
-	// only empty directories, and find writes only with -delete or a writing -exec
-	// (guard-replay: `rmdir .claude/worktrees .claude`, `find ~/.claude -exec ls -l {} \;`).
-	for i, seg := range segs {
-		cwd, lost = cwds[i], losts[i]
-		switch op := fileWriteOp(seg, isFile, isDir); {
-		case op == "", op == "rmdir", op == "find" && !findWrites(seg):
-		default:
-			return settingsAsk(op)
-		}
+	if op := writeOp(isFile, func(tok string) bool { return is(tok, isClaudeDir) }); op != "" {
+		return settingsAsk(op)
 	}
-	// The same test on each command's argv as the shell passes it (parseShell), the words the
-	// rm -rf ~ rule reads: \rm, r''m and a line-continued rm are rm here. Relative paths are
-	// read from the session cwd, and also under ~ from the first cd on.
-	if cmds, ok := parseShell(cmd); ok {
-		cwd, lost = env.Cwd, false
-		for _, c := range cmds {
-			seg := strings.Join(c.Words, " ")
-			for _, r := range c.Redirs {
-				seg += " " + r.Op + " " + r.Target
-			}
-			lost = lost || cdWordRE.MatchString(seg)
-			switch op := fileWriteOp(seg, isFile, isDir); {
-			case op == "", op == "rmdir", op == "find" && !findWrites(seg):
-			default:
-				return settingsAsk(op)
-			}
-		}
+	// Agents copy the guard ledger and other plugin files elsewhere to read them.
+	copiesOut = true
+	installed := func(tok string) bool { return is(tok, isGuardInstallPath) }
+	if writeOp(installed, installed) != "" {
+		return decision{Ask: true, Rule: "settings:guardrails-files", Msg: installAskMsg}
+	}
+	code := func(tok string) bool { return is(tok, isPluginCodePath) }
+	if writeOp(code, code) != "" {
+		return decision{Ask: true, Rule: "settings:plugin-code", Msg: codeAskMsg}
 	}
 	return decision{}
 }
@@ -449,8 +479,13 @@ func settingsFileToolDecision(tool string, input map[string]any, cwd, home strin
 		if !filepath.IsAbs(p) {
 			p = filepath.Join(cwd, p)
 		}
-		if isSettingsPath(filepath.Clean(p), home) || isSettingsPath(resolveForCompare(p, cwd), home) {
-			return settingsAsk(tool), true
+		for _, c := range []string{filepath.Clean(p), resolveForCompare(p, cwd)} {
+			if isSettingsPath(c, home) {
+				return settingsAsk(tool), true
+			}
+			if d, ok := pluginFileToolDecision(c, home); ok {
+				return d, true
+			}
 		}
 	}
 	return decision{}, false

@@ -1,0 +1,8 @@
+- memory: when the daemon cannot be reached, the session says why, and the reason is kept beside the data. (#98)
+- memory: the daemon stops about ten minutes after you disable or uninstall the plugin. (#98)
+- memory: after a long outage you are told how many older sessions were not read. (#98)
+- memory: `forget` (run through the plugin's `run.sh`) removes a session, a project or a piece of text, after showing what it will remove. Run by hand, it and `backup` and `restore` have no time limit. (#98)
+- memory: notes, summaries, to-dos and saved memories are backed up daily; `restore` adds them back. (#98)
+- memory: to-dos and facts record the session and project they were written from. (#98)
+- memory: on Linux, the web page on port 9495 answers only your own user. (#98)
+- memory: the database files are readable by you only, and a query can read only the database. (#98)

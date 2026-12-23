@@ -1,6 +1,6 @@
 # Session URLs
 
-<span class="badge badge-block">BLOCK</span> a `git commit`, `git push` or `gh pr create|edit` that would write or send a Claude session link.
+<span class="badge badge-block">BLOCK</span> a `git commit`, `git push` or `gh pr create|edit|merge` that would write or send a Claude session link.
 
 This guard is **on by default**, like every family. See [Turning it off](#turning-it-off).
 
@@ -11,6 +11,12 @@ This guard is **on by default**, like every family. See [Turning it off](#turnin
     check on what Claude writes would miss the routes the text arrives by (a heredoc, a body
     file, an editor, a subagent), so this guard checks at the boundary instead: the commit, the push or
     the pull request.
+
+!!! tip "Turn it off at the source first"
+    Claude Code has a setting for this. `"attribution": {"sessionUrl": false}` in your
+    `settings.json` stops it adding the link to commits from cloud and Remote Control sessions
+    ([settings reference](https://code.claude.com/docs/en/settings-reference#attribution-sessionurl)).
+    This guard is the check behind it, for a link that arrives any other way.
 
 ## What it catches
 
@@ -26,7 +32,8 @@ The guard blocks these:
 - `git push` (also `git -C dir push` and `cd dir && git push`) when an unpushed commit
   message carries a link or trailer. "Unpushed" means a commit on no remote ref. The reply
   names the commit hashes, never the ID.
-- `gh pr create` and `gh pr edit` when the command text (flags and heredoc bodies) or a
+- `gh pr create`, `gh pr edit` and `gh pr merge` (whose `--body` and `--subject` become a
+  commit on the base branch) when the command text (flags and heredoc bodies) or a
   `--body-file` or `-F` file carries a link.
 - Any of those commands whose own text carries a link, so a single command that commits and
   pushes is caught too.
@@ -47,7 +54,7 @@ link, or rewrites the commit, and tries again.
 
 ## What passes
 
-- A link in a command that is not a commit, push or PR create or edit, such as an `echo`, a
+- A link in a command that is not a commit, push or PR create, edit or merge, such as an `echo`, a
   `git log --grep` or a file write.
 - Text that only names the shape, with no real-looking ID: the pattern asks for 4 or more
   letters and digits after `session_`, and a trailer must start its line, so a rule that says

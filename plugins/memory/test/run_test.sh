@@ -33,6 +33,7 @@ mkstub() {
 	cat >"$1" <<'EOF'
 #!/bin/sh
 [ -n "${STUB_MARK-}" ] && echo "$* dir=${MEMORY_DIR-} ext=${MEMORY_EXT_DIR-}" >>"$STUB_MARK"
+[ "$1" = version ] && exit 0
 if [ "$1" = handover ]; then
 	case "${STUB_HANDOVER-}" in
 	crash) echo "boom" >&2; exit 5 ;;
@@ -176,6 +177,29 @@ if [ "$rc" -eq 0 ] && printf %s "$out" | grep -q 'stub lookup'; then ok "lookup 
 export STUB_MODE=crash
 hook t2c lookup
 expect_open "lookup crash prints nothing"
+# A Go panic exits 2, which from a PreToolUse hook would block the edit.
+printf '#!/bin/sh\ncat >/dev/null\necho partial\necho "panic: boom" >&2\nexit 2\n' >"$tmp/t2c/panics"
+chmod +x "$tmp/t2c/panics"
+MEMORY_BIN=$tmp/t2c/panics
+hook t2c lookup
+expect_open "lookup that panics (exit 2) does not block the edit"
+# lookup runs before every edit: no temp dir, no watchdog, no copy of the payload.
+export MEMORY_BIN=$tmp/t2c/memory STUB_MODE=ok
+mkdir -p "$tmp/t2c/shim"
+for t in mktemp sleep cat rm mkdir; do
+	printf '#!/bin/sh\necho %s >>"%s"\nexec %s "$@"\n' "$t" "$tmp/t2c/ran" "$(command -v "$t")" >"$tmp/t2c/shim/$t"
+	chmod +x "$tmp/t2c/shim/$t"
+done
+: >"$tmp/t2c/ran"
+old_path=$PATH
+PATH=$tmp/t2c/shim:$PATH
+# With no runtime dir (macOS) every mode first makes a private one, so this case brings its own.
+XDG_RUNTIME_DIR=$tmp/t2c hook t2c lookup
+PATH=$old_path
+# The stub itself runs cat once.
+got=$(tr '\n' ' ' <"$tmp/t2c/ran")
+if printf %s "$out" | grep -q 'stub lookup' && [ "$got" = "cat " ]; then ok "lookup starts no process but the binary"; else bad "lookup starts no process but the binary" "out=$out ran: $got"; fi
+export STUB_MODE=crash
 if jq -e '.hooks.PreToolUse[] | select(.matcher == "Edit|Write|NotebookEdit") | .hooks[] | select(.command | endswith("run.sh\" lookup"))' "$root/hooks/hooks.json" >/dev/null 2>&1; then
 	ok "hooks.json runs lookup before Edit, Write and NotebookEdit"
 else
@@ -807,11 +831,152 @@ export MEMORY_RELEASE_URL=file://$tmp/t17f/rel
 hook t17f session-start
 settle t17f
 waitmark "$tmp/t17f/mark" '^gc '; waitmark "$tmp/t17f/mark" '^serve '
-if grep -q "^gc $tmp/t17f/data/bin $ver " "$tmp/t17f/mark" && [ "$(head -n1 "$tmp/t17f/mark" | cut -d' ' -f1)" = handover ] && grep -q '^serve ' "$tmp/t17f/mark"; then
+if grep -q "^gc $tmp/t17f/data/bin $ver " "$tmp/t17f/mark" && [ "$(grep -v '^version ' "$tmp/t17f/mark" | head -n1 | cut -d' ' -f1)" = handover ] && grep -q '^serve ' "$tmp/t17f/mark"; then
 	ok "an installed binary runs handover first, then serve and gc on its bin dir"
 else
 	bad "an installed binary runs handover first, then serve and gc on its bin dir" "mark: $(mark_lines "$tmp/t17f/mark")"
 fi
+
+# --- a binary that cannot run is never installed, and an empty one counts as missing ---------
+# badrelease <dir> <crash|empty>: a release whose checksum is right and whose binary is not.
+badrelease() {
+	mkdir -p "$1/v$ver" "$1/work/ext"
+	case $2 in
+	crash) printf '#!/bin/sh\necho boom >&2\nexit 2\n' >"$1/work/memory" ;;
+	empty) : >"$1/work/memory" ;;
+	esac
+	chmod +x "$1/work/memory"
+	for e in $exts; do echo "$e" >"$1/work/ext/$e.duckdb_extension"; done
+	tar -cJf "$1/v$ver/$asset" -C "$1/work" memory ext
+	(cd "$1/v$ver" && $sum "$asset" >checksums.txt)
+}
+for kind in crash empty; do
+	newcase "unusable-$kind"
+	c=$tmp/unusable-$kind
+	badrelease "$c/rel" "$kind"
+	mkdir -p "$c/data/bin/0.0.1"
+	printf '#!/bin/sh\necho "old $*"\n' >"$c/data/bin/0.0.1/memory"
+	chmod +x "$c/data/bin/0.0.1/memory"
+	export MEMORY_RELEASE_URL=file://$c/rel
+	hook "unusable-$kind" install
+	expect_open "$kind release: install fails open"
+	[ ! -e "$c/data/bin/$ver/memory" ] && ok "$kind release: nothing is installed" || bad "$kind release: nothing is installed" "$(ls -l "$c/data/bin/$ver")"
+	[ -e "$c/data/bin/.fail-$ver" ] && ok "$kind release: leaves the failure stamp" || bad "$kind release: leaves the failure stamp" "none"
+	grep -q 'does not run here' "$c/data/memory.log" && ok "$kind release: the log says why" || bad "$kind release: the log says why" "$(cat "$c/data/memory.log")"
+	hook "unusable-$kind" mcp
+	settle "unusable-$kind"
+	case $out in "old mcp") ok "$kind release: mcp serves from the older version" ;; *) bad "$kind release: mcp serves from the older version" "out=$out" ;; esac
+done
+
+# An empty installed binary (a power loss after an install) is replaced, not run.
+newcase zero-bin
+c=$tmp/zero-bin
+mkrelease "$c/rel"
+mkdir -p "$c/data/bin/$ver"
+: >"$c/data/bin/$ver/memory"
+chmod +x "$c/data/bin/$ver/memory"
+export MEMORY_RELEASE_URL=file://$c/rel
+hook zero-bin install
+[ -s "$c/data/bin/$ver/memory" ] && ok "an empty installed binary is installed again" || bad "an empty installed binary is installed again" "$(cat "$c/data/memory.log" 2>/dev/null)"
+
+# A data dir that cannot run programs: found before the download. noexec needs root, so a
+# chmod that does nothing under the data dir stands in for it.
+newcase noexec
+c=$tmp/noexec
+mkrelease "$c/rel"
+mkdir -p "$c/shim"
+printf '#!/bin/sh\ncase "$*" in *"%s"*) exit 0 ;; esac\nexec %s "$@"\n' "$c/data" "$(command -v chmod)" >"$c/shim/chmod"
+printf '#!/bin/sh\necho "$*" >>"%s"\nexec %s "$@"\n' "$c/curl.log" "$(command -v curl)" >"$c/shim/curl"
+"$(command -v chmod)" +x "$c/shim/chmod" "$c/shim/curl"
+export MEMORY_RELEASE_URL=file://$c/rel
+old_path=$PATH
+PATH=$c/shim:$PATH
+hook noexec install
+PATH=$old_path
+if [ ! -e "$c/curl.log" ] && grep -q 'cannot run programs' "$c/data/memory.log"; then ok "a noexec data dir: no download, and the log says why"; else bad "a noexec data dir: no download, and the log says why" "curl: $(cat "$c/curl.log" 2>/dev/null) log: $(cat "$c/data/memory.log")"; fi
+
+# --- the trial run of a new binary is bounded and leaves nothing behind ---------------------
+# trialrelease <dir> <good|crash|hang>: a release with a valid checksum. The hanging binary
+# records its pid and sleeps in place.
+trialrelease() {
+	mkdir -p "$1/v$ver" "$1/work/ext"
+	case $2 in
+	good) printf '#!/bin/sh\nexit 0\n' ;;
+	crash) printf '#!/bin/sh\nexit 2\n' ;;
+	hang) printf '#!/bin/sh\necho $$ >"%s"\nexec sleep 30\n' "$1/pid" ;;
+	esac >"$1/work/memory"
+	chmod +x "$1/work/memory"
+	for e in $exts; do echo "$e" >"$1/work/ext/$e.duckdb_extension"; done
+	tar -cJf "$1/v$ver/$asset" -C "$1/work" memory ext
+	(cd "$1/v$ver" && $sum "$asset" >checksums.txt)
+}
+# A limit no other process is sleeping for, so a watchdog's sleep left behind can be found.
+dogsleep=$((600 + $$ % 300))
+for kind in good crash hang; do
+	for older in none older; do
+		name="trial of a $kind binary, $older version beside it"
+		newcase "trial-$kind-$older"
+		c=$tmp/trial-$kind-$older
+		trialrelease "$c/rel" "$kind"
+		[ "$older" = older ] && { mkdir -p "$c/data/bin/0.0.1" && printf '#!/bin/sh\n' >"$c/data/bin/0.0.1/memory" && chmod +x "$c/data/bin/0.0.1/memory"; }
+		export MEMORY_RELEASE_URL=file://$c/rel
+		limit=$dogsleep
+		[ "$kind" != hang ] || limit=2
+		t0=$(date +%s)
+		MEMORY_TRIAL_WAIT=$limit sh "$run_sh" install </dev/null >"$c/o1" 2>&1
+		cat "$c/data/memory.log" >>"$c/o1" 2>/dev/null
+		secs=$(($(date +%s) - t0))
+		left=$(ls -d "$c/data/bin"/.download.* "$c/data/bin/.install-lock" 2>/dev/null)
+		[ -z "$left" ] && ok "$name: no temp dir or lock left" || bad "$name: no temp dir or lock left" "$left"
+		! pgrep -f "^sleep $dogsleep\$" >/dev/null && ok "$name: the watchdog does not outlive it" || bad "$name: the watchdog does not outlive it" "sleep $dogsleep still runs"
+		case $kind in
+		good)
+			[ -e "$c/data/bin/$ver/memory" ] && ok "$name: installed" || bad "$name: installed" "$(cat "$c/o1")"
+			;;
+		*)
+			[ ! -e "$c/data/bin/$ver/memory" ] && [ -e "$c/data/bin/.fail-$ver" ] && grep -q 'does not run here' "$c/o1" && ok "$name: a failed install" || bad "$name: a failed install" "$(cat "$c/o1"; ls "$c/data/bin")"
+			;;
+		esac
+		if [ "$kind" = hang ]; then
+			[ "$secs" -lt 20 ] && ok "$name: ends at the limit" || bad "$name: ends at the limit" "took ${secs}s"
+			! kill -0 "$(cat "$c/rel/pid")" 2>/dev/null && ok "$name: the binary is killed" || bad "$name: the binary is killed" "pid $(cat "$c/rel/pid") still runs"
+		fi
+	done
+done
+
+
+# --- forget, backup and restore are run by a person: the terminal's stdin, no watchdog --------
+# `forget` asks before it deletes, and killing it midway can leave the daemon stopped.
+for sub in forget backup restore; do
+	newcase "user-$sub"
+	c=$tmp/user-$sub
+	mkdir -p "$c/data/bin/$ver"
+	printf '#!/bin/sh\nread -r answer\nsleep 3\necho "stub $* answer=$answer"\n' >"$c/data/bin/$ver/memory"
+	chmod +x "$c/data/bin/$ver/memory"
+	out=$(echo yes | sh "$run_sh" "$sub" --all 2>"$c/stderr")
+	rc=$?
+	if [ "$rc" -eq 0 ] && [ "$out" = "stub $sub --all answer=yes" ]; then ok "$sub reads the terminal and outlives the 2 s hook limit"; else bad "$sub reads the terminal and outlives the 2 s hook limit" "rc=$rc out=$out err=$(cat "$c/stderr")"; fi
+	rm "$c/data/bin/$ver/memory"
+	out=$(sh "$run_sh" "$sub" </dev/null 2>"$c/stderr")
+	rc=$?
+	if [ "$rc" -eq 0 ] && [ -z "$out" ] && grep -q 'not installed yet' "$c/stderr"; then ok "$sub with no binary says so"; else bad "$sub with no binary says so" "rc=$rc out=$out err=$(cat "$c/stderr")"; fi
+done
+
+# --- extraction does not restore the archive's owner -----------------------------------------
+# As root, tar otherwise keeps the builder's uid on the binary, and fails where it is unmapped.
+newcase tar-owner
+c=$tmp/tar-owner
+mkrelease "$c/rel"
+mkdir -p "$c/shim"
+printf '#!/bin/sh\necho "$1" >>"%s"\nexec %s "$@"\n' "$c/tar.log" "$(command -v tar)" >"$c/shim/tar"
+chmod +x "$c/shim/tar"
+export MEMORY_RELEASE_URL=file://$c/rel
+old_path=$PATH
+PATH=$c/shim:$PATH
+hook tar-owner install
+PATH=$old_path
+if [ -x "$c/data/bin/$ver/memory" ] && grep -q '^-x.*o' "$c/tar.log"; then ok "extraction does not restore the owner"; else bad "extraction does not restore the owner" "tar $(cat "$c/tar.log")"; fi
+
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

@@ -39,7 +39,7 @@ func ctxObs(t *testing.T, db *sql.DB, id int, proj, title, narr string, ts time.
 func ctxSum(t *testing.T, db *sql.DB, id int, proj, req, learned string, ts time.Time) {
 	t.Helper()
 	ctxExec(t, db, `INSERT INTO summaries (id, project, session_id, request, learned, source, created_at)
-		VALUES (?,?,'s',?,?,'live', CAST(? AS TIMESTAMP))`, id, proj, req, learned, ts.Format("2006-01-02 15:04:05"))
+		VALUES (?,?,?,?,?,'live', CAST(? AS TIMESTAMP))`, id, proj, fmt.Sprintf("s%d", id), req, learned, ts.Format("2006-01-02 15:04:05"))
 }
 
 func ctxWS(t *testing.T, db *sql.DB, project, list string, row map[string]any) {

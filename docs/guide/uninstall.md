@@ -35,10 +35,11 @@ Delete those directories to remove them.
 
 Uninstalling memory does not touch two things.
 
-- **The daemon.** It is a detached background process and keeps running. Stop it with
-  `pkill -f 'memory serve'`. Until you do, it keeps reading new transcripts and sending
-  tool calls to Claude to write notes (see [Privacy and redaction](../memory/privacy.md)).
-  Disabling the plugin does not stop it either.
+- **The daemon.** It is a detached background process. It stops by itself about ten minutes
+  after the plugin is disabled or uninstalled (see
+  [Turning it off](../memory/privacy.md#turning-it-off)). Until then it keeps reading new
+  transcripts and sending tool calls to Claude to write notes. To stop it at once, run
+  `pkill -f 'memory serve'`.
 - **Your stored memories.** They live outside the plugin, in `~/.local/share/memory/` (or
   `$MEMORY_DIR`, or `$XDG_DATA_HOME/memory` when that is set). Delete that directory to
   remove them. The optional settings file in `~/.config/memory/` is also yours to delete.

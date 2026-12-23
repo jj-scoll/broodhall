@@ -16,23 +16,24 @@ Run it in a session after you install the plugin:
 
 Claude asks four things, one at a time. You can stop at any step.
 
-1. **A profile.** `standard` leaves every guard family on. `observe` leaves them on but only
+1. **A demo.** Claude runs `dd if=/dev/null of=/dev/null count=0`. It copies nothing, and the
+   [core guard](bash-core.md) blocks any `dd` that writes to something under `/dev/`, so you see
+   `BLOCKED: 'dd if=' ...` without any risk. It comes first because it works with the default
+   settings: if it is blocked, the core guards are on.
+2. **A profile.** `standard` leaves every guard family on. `observe` leaves them on but only
    logs what the optional guards would have asked or blocked, which suits the first few days.
    A profile never turns a family off. To do that, use `/plugin configure guardrails@broodhall`
    yourself. The [config gate](config-gate.md) refuses that change when it is made inside a
    running session.
-2. **Your email domains.** The [egress guard](egress.md) does not ask about addresses at your
+3. **Your email domains.** The [egress guard](egress.md) does not ask about addresses at your
    own domains. Enter them comma-separated, such as `acme.com, dev@partner.org`. A bare domain
    is stored as `@acme.com`. The domain of your global git `user.email` always counts, so you
    can leave this empty.
-3. **Whether to write.** Claude first runs the setup subcommand without `-write`. It shows the
+4. **Whether to write.** Claude first runs the setup subcommand without `-write`. It shows the
    settings file, then each option with its old and new value. Nothing is written until you
    say yes.
-4. **A demo.** Claude runs `dd if=/dev/null of=/dev/null count=0`. It copies nothing, and the
-   [core guard](bash-core.md) blocks every `dd` with an `if=` argument, so you see
-   `BLOCKED: 'dd if=' ...` without any risk.
 
-Between steps 3 and 4 it runs `guardrails doctor` and explains any warning. If you work with
+Then it runs `guardrails doctor` and explains any warning. If you work with
 SQL on personal data, it also shows you the `guardrails pii-rules init` line to type
 yourself. Claude does not run that one, because the [PII rules](pii.md) file is yours to edit.
 

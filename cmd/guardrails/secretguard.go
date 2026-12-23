@@ -56,6 +56,13 @@ var (
 // secretNamed reports whether a file's base name is one of secretNamesDefault.
 func secretNamed(base string) bool { return secretfiles.Named(base) }
 
+// namedSecret is secretNamed for the file at p: a committed .mcp.json counts only when it
+// holds a credential, or when an unknown cd leaves open which file p is.
+func (g *secretGuard) namedSecret(p string) bool {
+	base := filepath.Base(p)
+	return secretNamed(base) && (base != mcpConfigName || g.lost || holdsCredential(p))
+}
+
 const secretMaskNote = "pre-tool-use masked this read of a protected secret file (`guardrails redact --secrets`): " +
 	"token shapes show as [kind:tag] and values under secret-looking keys as [secret:tag]; equal values share a tag. " +
 	"The real values stay in the file: run the tool that uses it rather than copying values."
@@ -73,7 +80,7 @@ var (
 func secretPaths(home, xdg string) []string {
 	ps := append([]string{}, secretPathsDefault...)
 	for _, d := range claudeConfigDirs(home) {
-		ps = append(ps, filepath.Join(d, ".credentials.json"))
+		ps = append(ps, filepath.Join(d, ".credentials.json"), filepath.Join(d, ".claude.json"))
 	}
 	if st := os.Getenv("XDG_STATE_HOME"); st != "" { // where redact keeps the key (stateBase)
 		ps = append(ps, userPaths(st, "pii-key")...)
@@ -103,6 +110,14 @@ type secretGuard struct {
 	home, cwd string
 	self      string   // the guardrails binary whose wrapper counts as masked ("" for none)
 	paths     []string // as written, then with symlinks resolved
+
+	// Set by scan: the command, the files it writes, and whether a cd it makes is unknown.
+	cmd     string
+	written map[string]bool
+	lost    bool
+	opaque  bool // the command may change what its words or rg mean
+
+	deadline time.Time // of the walks, set by the first
 }
 
 func newSecretGuard(home, xdg, cwd string) *secretGuard {
@@ -150,8 +165,9 @@ func (g *secretGuard) protected(word string) (file, under bool) {
 				ok, _ := filepath.Match(p, c)
 				file = file || ok
 				// A ~/.claude* dir that does not exist yet is not in g.paths.
-				file = file || secretNamed(filepath.Base(c))
-				file = file || filepath.Base(c) == ".credentials.json" && isClaudeConfigDir(filepath.Dir(c), g.home)
+				file = file || g.namedSecret(c)
+				base := filepath.Base(c)
+				file = file || (base == ".credentials.json" || base == ".claude.json") && isClaudeConfigDir(filepath.Dir(c), g.home)
 				under = under || strings.HasPrefix(p, strings.TrimSuffix(c, "/")+"/")
 			}
 		}
@@ -234,16 +250,19 @@ func readerOK(name string, args []string) bool {
 	return true
 }
 
-// The walk of searchHoldsNamed is bounded by entries and by wall time; past either it
-// stops and reports "holds one" (fail closed: the search is masked). The budget is the
-// pre-tool-use latency a recursive search may pay: 15ms is below what a person notices next
-// to the shell and model round trip, and on a loaded machine it covers a few thousand
-// entries, so a repo-sized tree is fully checked and a home-sized one fails closed.
-// searchWalkNow is the clock, replaced in tests.
-const searchWalkCap = 50000
+// The walk of searchHoldsNamed stops after searchWalkCap entries, or searchWalkDirCap
+// directories (each costs a read of its own), and reports "holds one" (fail closed: the search
+// is masked), so the answer depends on the tree and not on how busy the machine is.
+// searchWalkBudget, shared by all walks of one command, is only a backstop for a filesystem
+// that stalls: it is far above what the caps cost, and it is the longest the walks can hold up
+// a command. searchWalkNow is the clock, replaced in tests.
+const (
+	searchWalkCap    = 20000
+	searchWalkDirCap = 5000
+)
 
 var (
-	searchWalkBudget = 15 * time.Millisecond
+	searchWalkBudget = 10 * time.Second
 	searchWalkNow    = time.Now
 	// searchWalkSkip are dependency, vendor and tool-cache directories: large, rarely hold
 	// a project's own .env, and a hit there is a third party's file. A .env inside one is
@@ -251,58 +270,104 @@ var (
 	searchWalkSkip = map[string]bool{".git": true, "node_modules": true, "vendor": true, ".direnv": true, ".terraform": true, ".venv": true}
 )
 
-// searchHoldsNamed reports whether a recursive search reaches a file protected by name
-// (.env, *.tfvars, ...): a directory among its words, or the cwd when it names none (rg,
-// git grep, grep -r), holds one. Only searches that can print such a file are wrapped, so
-// an ordinary `grep -r` keeps its output (and rtk's compression of it) as typed.
-func (g *secretGuard) searchHoldsNamed(words []string, gitGrep bool) bool {
+// searchHoldsNamed reports whether a recursive search can open a file protected by name
+// (.env, *.tfvars, ...) in the trees it searches: the directories among its path operands,
+// or the cwd when it names none (rg, git grep, grep -r) or one that cannot be resolved. Plain
+// rg skips hidden files, so for it those count only where an ignore rule or a setting
+// reveals them, and only when every word of the call is known. Only searches that can print such a file are wrapped, so an ordinary search
+// keeps its output (and rtk's compression of it) as typed.
+func (g *secretGuard) searchHoldsNamed(name string, args []string, gitGrep, known bool) bool {
+	paths, hidden, ok := searchArgs(name, args)
 	var roots []string
-	for _, w := range words {
+	cwd := false
+	if !ok { // unreadable flags: every directory word, and the cwd as well
+		paths, cwd = args, true
+	}
+	for _, w := range paths {
 		if gitGrep || strings.HasPrefix(w, "-") {
 			continue
 		}
-		for _, f := range g.files(w) {
-			if fi, err := os.Stat(f); err == nil && fi.IsDir() {
+		fs := g.files(w)
+		// Under a setting such as dotglob a glob also takes the hidden files beside its matches.
+		cwd = cwd || len(fs) == 0 || strings.ContainsAny(w, secretGlobChr) && shellStateRE.MatchString(g.cmd)
+		for i, f := range fs {
+			fi, err := os.Stat(f)
+			switch {
+			case err == nil && fi.IsDir():
 				roots = append(roots, f)
+			case err != nil && i == 0 && len(fs) == 1:
+				cwd = true
 			}
 		}
 	}
-	if len(roots) == 0 {
-		roots = []string{g.cwd}
+	if len(roots) == 0 || cwd {
+		roots = append(roots, g.cwd)
 	}
+	visibleOnly := name == "rg" && !gitGrep && known && ok && !hidden && !g.rgOpensHidden(args)
 	for _, r := range roots {
-		if searchWalkMemo[r] || !searchWalkMemoHas(r) && g.walkHoldsNamed(r) {
+		k := walkKey{r, visibleOnly}
+		found, seen := searchWalkMemo[k]
+		if !seen {
+			found = g.walkHoldsNamed(k)
+		}
+		if found {
 			return true
 		}
 	}
 	return false
 }
 
-// searchWalkMemo remembers each root's walk for the life of the process: pre-tool-use scans
-// a command twice (the rule, then the rewrite) and the answer cannot change in between, so
-// the budget is paid once per call. Tests reset it.
-var searchWalkMemo = map[string]bool{}
+type walkKey struct {
+	root        string
+	visibleOnly bool // hidden files and directories are skipped unless an ignore rule reveals them
+}
 
-func searchWalkMemoHas(r string) bool { _, ok := searchWalkMemo[r]; return ok }
+// searchWalkMemo remembers each walk for the life of the process: pre-tool-use scans a
+// command twice (the rule, then the rewrite) and the answer cannot change in between, so the
+// budget is paid once per call. Tests reset it.
+var searchWalkMemo = map[walkKey]bool{}
 
-// walkHoldsNamed walks root within the entry and time budget and memoizes the answer.
-func (g *secretGuard) walkHoldsNamed(root string) bool {
-	n, found := 0, false
-	deadline := searchWalkNow().Add(searchWalkBudget)
-	filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+// walkHoldsNamed walks k.root within the entry cap and the time backstop and memoizes the answer.
+func (g *secretGuard) walkHoldsNamed(k walkKey) bool {
+	n, dirs, found := 0, 0, false
+	if g.deadline.IsZero() {
+		g.deadline = searchWalkNow().Add(searchWalkBudget)
+	}
+	var reveals []string
+	if k.visibleOnly {
+		for d := filepath.Dir(k.root); ; d = filepath.Dir(d) {
+			reveals = append(reveals, whitelisted(d)...)
+			if d == filepath.Dir(d) {
+				break
+			}
+		}
+	}
+	filepath.WalkDir(k.root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil
 		}
-		if n++; n > searchWalkCap || secretNamed(d.Name()) && !d.IsDir() || n%16 == 0 && searchWalkNow().After(deadline) {
+		if d.IsDir() {
+			dirs++
+		}
+		if n++; n > searchWalkCap || dirs > searchWalkDirCap || n%16 == 0 && searchWalkNow().After(g.deadline) {
 			found = true
 			return filepath.SkipAll
 		}
-		if d.IsDir() && searchWalkSkip[d.Name()] {
+		skipped := k.visibleOnly && p != k.root && strings.HasPrefix(d.Name(), ".") && !revealed(reveals, d.Name())
+		switch {
+		case d.IsDir() && (skipped || searchWalkSkip[d.Name()]):
 			return filepath.SkipDir
+		case d.IsDir():
+			if k.visibleOnly {
+				reveals = append(reveals, whitelisted(p)...)
+			}
+		case !skipped && secretNamed(d.Name()) && (d.Name() != mcpConfigName || holdsCredential(p)):
+			found = true
+			return filepath.SkipAll
 		}
 		return nil
 	})
-	searchWalkMemo[root] = found
+	searchWalkMemo[k] = found
 	return found
 }
 
@@ -371,6 +436,7 @@ type secretScan struct {
 
 func (g *secretGuard) scan(cmd string) secretScan {
 	var s secretScan
+	g.cmd, g.written, g.lost, g.deadline = cmd, map[string]bool{}, false, time.Time{}
 	f, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(cmd), "")
 	if err != nil {
 		if g.unaccounted(cmd, nil) {
@@ -378,6 +444,7 @@ func (g *secretGuard) scan(cmd string) secretScan {
 		}
 		return s
 	}
+	g.opaque = opaqueState(cmd, f)
 	var covered [][2]int
 	cover := func(n syntax.Node) { covered = append(covered, [2]int{int(n.Pos().Offset()), int(n.End().Offset())}) }
 	askOnce := func(name string) {
@@ -390,7 +457,12 @@ func (g *secretGuard) scan(cmd string) secretScan {
 	// command that shows or copies them (G2).
 	var captured [][2]int
 	tainted := map[string]bool{}
+	piped := map[*syntax.Stmt]bool{} // statements fed by the previous stage of a pipe
+	used := usedOutput(f)
 	syntax.Walk(f, func(n syntax.Node) bool {
+		if b, ok := n.(*syntax.BinaryCmd); ok && (b.Op == syntax.Pipe || b.Op == syntax.PipeAll) {
+			piped[b.Y] = true
+		}
 		if as, ok := n.(*syntax.Assign); ok && as.Value != nil && as.Name != nil {
 			for _, p := range as.Value.Parts {
 				if dq, ok := p.(*syntax.DblQuoted); ok && len(dq.Parts) == 1 {
@@ -415,6 +487,7 @@ func (g *secretGuard) scan(cmd string) secretScan {
 			return true
 		}
 		var in, out bool
+		input := stmtInput{piped: piped[st]}
 		shown := false // output goes to a file, not the capturing variable
 		for _, r := range st.Redirs {
 			if r.Word == nil {
@@ -423,6 +496,16 @@ func (g *secretGuard) scan(cmd string) secretScan {
 			switch r.Op {
 			case syntax.RdrOut, syntax.AppOut, syntax.ClbOut, syntax.RdrAll, syntax.AppAll:
 				shown = shown || wordText(r.Word) != "/dev/null"
+				g.wrote(wordText(r.Word))
+			case syntax.RdrIn:
+				if r.N == nil || r.N.Value == "0" {
+					input.redirect = wordText(r.Word)
+					input.unknown = !g.knownWord("", r.Word)
+				}
+			case syntax.Hdoc, syntax.DashHdoc, syntax.WordHdoc:
+				if r.N == nil || r.N.Value == "0" {
+					input.redirect = stdinText
+				}
 			}
 			if file, _ := g.protected(wordText(r.Word)); file {
 				if r.Op == syntax.RdrIn {
@@ -459,10 +542,28 @@ func (g *secretGuard) scan(cmd string) secretScan {
 			words[i] = wordText(a)
 		}
 		name := path.Base(words[0])
+		if name == "tee" {
+			for _, w := range words[1:] {
+				g.wrote(w)
+			}
+		}
 		var file, under bool
-		for _, w := range words[1:] {
+		for i, w := range words[1:] {
+			if path.Base(w) == mcpConfigName {
+				// Names handed on to be read: which file that is cannot be told.
+				if used[st] && (name == "find" || name == "fd" || name == "fdfind") {
+					file = true
+					continue
+				}
+				if namesOnly(name, words[1:], i) {
+					continue
+				}
+			}
 			f, u := g.protected(w)
 			file, under = file || f, under || u
+		}
+		if name == "git" {
+			file = g.gitFile(words[1:], file)
 		}
 		// git grep searches the tracked tree: recursive without a flag.
 		reader, rargs := name, words[1:]
@@ -473,14 +574,22 @@ func (g *secretGuard) scan(cmd string) secretScan {
 		recursive := gitGrep || name == "rg" || name == "grep" && slices.ContainsFunc(words[1:], func(a string) bool {
 			return a == "--recursive" || a == "--dereference-recursive" || strings.ContainsAny(shortLetters("grep", a), "rR")
 		})
+		known := !g.opaque && !g.lost && !input.unknown && g.knownCall(reader, ce.Args[1:])
+		if recursive && !gitGrep && known && g.searchConfined(name, words[1:], g.ownStdin(input)) {
+			recursive = false
+		}
 		switch {
 		case out:
 			askOnce(name)
 		case g.ownWrapper(words):
 			cover(st) // already masked: not wrapped again, not asked
-		case name == "cd" || name == "pushd":
-			if fs := g.files(words[len(words)-1]); len(words) > 1 && len(fs) == 1 {
+		case name == "cd" || name == "pushd" || name == "popd":
+			fs := g.files(words[len(words)-1])
+			if len(words) > 1 && len(fs) == 1 {
 				g.cwd = fs[0]
+			}
+			if fi, err := os.Stat(g.cwd); name == "popd" || len(words) == 1 || len(fs) != 1 || err != nil || !fi.IsDir() {
+				g.lost = true
 			}
 			cover(st)
 		case secretMeta[name], (name == "grep" || name == "rg") && printsNoLines(name, words[1:]):
@@ -492,7 +601,7 @@ func (g *secretGuard) scan(cmd string) secretScan {
 			} else {
 				askOnce(name)
 			}
-		case recursive && (reader == "grep" || reader == "rg") && readerOK(reader, rargs) && namesFiles(reader, rargs) && g.searchHoldsNamed(words[1:], gitGrep):
+		case recursive && (reader == "grep" || reader == "rg") && readerOK(reader, rargs) && namesFiles(reader, rargs) && g.searchHoldsNamed(reader, rargs, gitGrep, known):
 			s.byFile = append(s.byFile, int(ce.Args[0].Pos().Offset()))
 			cover(st)
 		case under && name == "find" && slices.ContainsFunc(words[1:], findRunsRE.MatchString):
@@ -504,6 +613,108 @@ func (g *secretGuard) scan(cmd string) secretScan {
 		s.ask = "text"
 	}
 	return s
+}
+
+// nameFilters only reorder, count or pick lines, so names piped into them stay names.
+var nameFilters = map[string]bool{"wc": true, "sort": true, "uniq": true, "head": true, "tail": true, "grep": true, "rg": true}
+
+// usedOutput is the statements whose output something else may act on: substituted, written
+// to a file, in a function, or piped into more than a filter of lines.
+func usedOutput(f *syntax.File) map[*syntax.Stmt]bool {
+	used := map[*syntax.Stmt]bool{}
+	mark := func(n syntax.Node) {
+		syntax.Walk(n, func(n syntax.Node) bool {
+			if s, ok := n.(*syntax.Stmt); ok {
+				used[s] = true
+			}
+			return true
+		})
+	}
+	syntax.Walk(f, func(n syntax.Node) bool {
+		switch n := n.(type) {
+		case *syntax.CmdSubst:
+			mark(n)
+		case *syntax.ProcSubst:
+			mark(n)
+		case *syntax.FuncDecl:
+			mark(n.Body)
+		case *syntax.BinaryCmd:
+			c, ok := n.Y.Cmd.(*syntax.CallExpr)
+			if (n.Op == syntax.Pipe || n.Op == syntax.PipeAll) && !(ok && len(c.Args) > 0 && nameFilters[path.Base(wordText(c.Args[0]))]) {
+				mark(n.X)
+			}
+		case *syntax.Stmt:
+			if slices.ContainsFunc(n.Redirs, keepsOutput) {
+				mark(n)
+			}
+		}
+		return true
+	})
+	return used
+}
+
+// keepsOutput reports whether a redirect saves standard output to a file.
+func keepsOutput(r *syntax.Redirect) bool {
+	switch r.Op {
+	case syntax.RdrOut, syntax.AppOut, syntax.ClbOut, syntax.RdrAll, syntax.AppAll:
+		return (r.N == nil || r.N.Value == "1") && wordText(r.Word) != "/dev/null"
+	}
+	return false
+}
+
+// namesOnly reports whether args[i] names a file without the command showing it: what find
+// matches by name (when it runs nothing), and the server list claude is started with.
+func namesOnly(name string, args []string, i int) bool {
+	if i == 0 {
+		return false
+	}
+	switch name {
+	case "find":
+		return (args[i-1] == "-name" || args[i-1] == "-iname") && !slices.ContainsFunc(args, findRunsRE.MatchString)
+	case "claude":
+		return args[i-1] == "--mcp-config"
+	}
+	return false
+}
+
+// wrote records a file the command writes, so a later search of it is one of a named file.
+func (g *secretGuard) wrote(w string) {
+	if fs := g.files(w); len(fs) == 1 {
+		g.written[fs[0]] = true
+	}
+}
+
+// gitFile corrects the "a protected file is among the words" answer for git: show and
+// cat-file also name one as REV:path, and the subcommands that print no file content do not
+// read .mcp.json, which projects commit.
+func (g *secretGuard) gitFile(args []string, file bool) bool {
+	sub, rest := "", args
+	for i := 0; i < len(args) && sub == ""; i++ {
+		switch a := args[i]; {
+		case a == "-C" || a == "-c" || a == "--git-dir" || a == "--work-tree":
+			i++
+		case !strings.HasPrefix(a, "-"):
+			sub, rest = a, args[i+1:]
+		}
+	}
+	switch sub {
+	case "show", "cat-file":
+		for _, w := range rest {
+			if _, p, ok := strings.Cut(w, ":"); ok && !strings.HasPrefix(w, "-") {
+				f, _ := g.protected(p)
+				file = file || f
+			}
+		}
+	case "add", "status", "rm", "mv", "check-ignore", "ls-files":
+		if hasShort(rest, 'v', "") || hasShort(rest, 'p', "") || hasArg(rest, "--verbose", "--patch") {
+			return file // prints the changed lines
+		}
+		return slices.ContainsFunc(rest, func(w string) bool {
+			f, _ := g.protected(w)
+			return f && path.Base(w) != ".mcp.json"
+		})
+	}
+	return file
 }
 
 // displayCmds show or copy their arguments or stdin: a captured secret must not reach them.

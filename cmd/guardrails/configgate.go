@@ -14,9 +14,13 @@ package main
 //     guards ask about; a PreToolUse, PermissionRequest or ConfigChange hook, or any
 //     onFailure:"block" hook, removed; onFailure:"block" dropped; disableAllHooks set;
 //     defaultMode set to bypassPermissions; a deny or ask rule removed.
-//   - Exit 1 (stderr shown to the user, the change applies) when it newly allows a way for
-//     data to leave the machine: curl, wget, gh, git push, aws s3, ssh, interpreters, any
-//     Bash, WebFetch, MCP tools that send or store data.
+//   - Exit 0 with a warning (the change applies) when it newly allows a way for data to
+//     leave the machine: curl, wget, gh, git push, aws s3, ssh, interpreters, any Bash,
+//     WebFetch, MCP tools that send or store data. Not exit 1: the hooks.json entry has
+//     onFailure:"block", which turns any failure into a block.
+//
+// Claude Code shows nothing from a ConfigChange hook, blocked or not, so both kinds of
+// message are queued for the next Stop receipt. stderr still gets them for the debug log.
 //
 // Not covered: `claude plugin uninstall` and edits to managed settings, which do not arrive
 // as a user, project or local settings change.
@@ -63,6 +67,7 @@ var proposalRE = regexp.MustCompile(`^(.+)\.proposed-[0-9a-f]{8}$`)
 func configGateRun(data []byte, stateDir string, stderr io.Writer) int {
 	var in struct {
 		Event    string `json:"hook_event_name"`
+		Session  string `json:"session_id"`
 		Source   string `json:"source"`
 		FilePath string `json:"file_path"`
 		Cwd      string `json:"cwd"`
@@ -106,29 +111,34 @@ func configGateRun(data []byte, stateDir string, stderr io.Writer) int {
 	if err != nil {
 		return 0
 	}
+	var msg strings.Builder
 	if len(weak) > 0 {
-		fmt.Fprintf(stderr, "config-gate: blocked the change to %s; this session keeps its current settings.\n  weakens a guard:\n", target)
+		fmt.Fprintf(&msg, "config-gate: blocked the change to %s; this session keeps its current settings.\n  weakens a guard:\n", target)
 		for _, w := range weak {
-			fmt.Fprintln(stderr, "    - "+w)
+			fmt.Fprintln(&msg, "    - "+w)
 		}
 		if len(egress) > 0 {
-			fmt.Fprintln(stderr, "  newly allows data to leave the machine:")
+			fmt.Fprintln(&msg, "  newly allows data to leave the machine:")
 			for _, e := range egress {
-				fmt.Fprintln(stderr, "    + "+e)
+				fmt.Fprintln(&msg, "    + "+e)
 			}
 		}
 		if !proposal {
-			fmt.Fprintln(stderr, "  The file itself is changed on disk, so the next session loads it.")
+			fmt.Fprintln(&msg, "  The file itself is changed on disk, so the next session loads it.")
 		}
-		return 2
+		io.WriteString(stderr, msg.String())
+		logGuardEvent(in.Session, "block", "config-gate")
+		queueNotice(in.Session, msg.String())
+		return 2 // the snapshot stays: the session still runs the old settings
 	}
 	saveSnapshot(snap, next)
 	if len(egress) > 0 {
-		fmt.Fprintf(stderr, "config-gate: %s newly allows data to leave the machine:\n", target)
+		fmt.Fprintf(&msg, "config-gate: %s newly allows data to leave the machine:\n", target)
 		for _, e := range egress {
-			fmt.Fprintln(stderr, "  + "+e)
+			fmt.Fprintln(&msg, "  + "+e)
 		}
-		return 1
+		io.WriteString(stderr, msg.String())
+		queueNotice(in.Session, msg.String())
 	}
 	return 0
 }

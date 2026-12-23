@@ -180,6 +180,10 @@ const usageTuple = `(?, ?, ?, ?, ?, CAST(? AS TIMESTAMP), ?, ?, ?, ?, ?, ?, ?, ?
 // call (mergeUsage), which a multi-row ON CONFLICT needs, and an existing row only ever
 // grows, so the result does not depend on how often a line is read.
 func writeUsage(tx *sql.Tx, rows []memdUsage) error {
+	rows, err := dropForgottenUsage(tx, rows) // `memory forget`
+	if err != nil {
+		return err
+	}
 	rows = mergeUsage(rows)
 	for len(rows) > 0 {
 		n := min(usageBatch, len(rows))

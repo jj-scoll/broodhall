@@ -226,6 +226,13 @@ func (a *uiAPI) healthState() uiHealth {
 		}
 		h.Problems = append(h.Problems, uiProblem{ID: "observer_auth", Severity: "error", Text: text, Fix: uiFixText, Since: uiTime(since)})
 	}
+	if since, reason := a.writesFailing(); !since.IsZero() {
+		h.Status = "degraded"
+		h.Problems = append(h.Problems, uiProblem{ID: "writes_failing", Severity: "error",
+			Text:  fmt.Sprintf("Memory cannot write its database since %s: %s", since.Local().Format("15:04"), reason),
+			Fix:   "Free disk space in the state directory; if it persists, restart the daemon and see memory.log.",
+			Since: uiTime(since)})
+	}
 	return h
 }
 

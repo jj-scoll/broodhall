@@ -34,10 +34,11 @@ These files, plus the ones you add:
 `~/.ssh/id_rsa`, `id_ecdsa`, `id_ed25519` (and the `_sk` variants), `~/.netrc`, `~/.pgpass`,
 `~/.docker/config.json`, `~/.config/gh/hosts.yml`, `~/.config/mark.toml`, `~/.kube/config`,
 `~/.pypirc`, `~/.git-credentials`, `~/.config/gcloud/application_default_credentials.json`,
-`~/.config/gcloud/credentials.db`, `.credentials.json` in every Claude config directory, and
+`~/.config/gcloud/credentials.db`, `.credentials.json` and `.claude.json` in every Claude
+config directory, `~/.claude.json`, and
 the PII key. These files are protected by name, in any directory (a project `.env` as much
-as one in your home): `.env`, `.env.*`, `.npmrc`, `.pypirc`, `.git-credentials`, `*.tfvars`
-and `*.pem`. The templates `.env.example`, `.env.sample` and `.env.template` are not
+as one in your home): `.env`, `.env.*`, `.npmrc`, `.pypirc`, `.git-credentials`, `*.tfvars`,
+`*.pem` and `.mcp.json`. The templates `.env.example`, `.env.sample` and `.env.template` are not
 protected, and neither is `*.tfvars.example`.
 
 - A Claude config directory is the session's `CLAUDE_CONFIG_DIR`, whatever its name, or a
@@ -49,6 +50,26 @@ protected, and neither is `*.tfvars.example`.
   when `XDG_STATE_HOME` is set. That is where the plugin keeps it.
 - `~/.config/mark.toml` is the config of [mark](https://github.com/kovetskiy/mark), a
   Markdown-to-Confluence tool. It holds an Atlassian API token in plain text.
+
+`.claude.json` and `.mcp.json` hold the `env` and `headers` of MCP servers. Projects commit
+`.mcp.json`, mostly with nothing secret in it, so it passes unguarded only when it parses as
+JSON and every value in it is plainly harmless: a `${VAR}` reference, a command, flag, path,
+package name, or URL without a query or password, and nothing but a reference under a
+secret-looking name. Anything else counts as a credential, including a file with comments and
+a long random-looking part of a path (a Nix store path does it). It is then read through the
+mask like any secret file. `find -name .mcp.json` and `claude --mcp-config .mcp.json` only
+name it and pass; a `find` whose output is substituted, saved, or piped into more than a
+line filter such as `head` or `wc` counts as a read of it. A short opaque value under a name
+that says nothing (`"THING": "hunter2"`) is not seen.
+
+The mask hides token shapes, values under secret-looking keys (`X-API-Key`, `SLACK_BOT`,
+`--api-key=...`), `Authorization` and `Cookie` credentials, and the argument after a flag such as
+`--token`. It leaves `command`, `args` and the rest readable, so a broken server entry
+can still be repaired. Masked is not always hidden: the mask does **not** hide a token of no known shape in a
+URL path, or in the argument after a flag that says little, such as `--key` or `-t`. A hit on
+`?api_key=` or `--api-key=` can hide the rest of its line. `git add`, `status`, `rm`, `mv`,
+`check-ignore` and `ls-files` on `.mcp.json` print none of it and pass.
+`git show REV:path` and `git cat-file -p REV:path` are read as reads of the path, and ask.
 
 Add a path or glob per line to `~/.config/guardrails/secret-paths` (`~` allowed, `#`
 comments). With `XDG_CONFIG_HOME` set, the file is
@@ -144,13 +165,32 @@ This is a speed bump, not a wall. Claude runs as you, and a script written earli
 built from variables gets past the check. So does a program that opens the file itself:
 `cat .env` is masked, but `python3 -c "print(open('.env').read())"` is not seen, because
 a file name alone in a script is not a reason to ask. A recursive `grep`, `rg` or `git grep` is
-masked for a directory that holds a protected file. The `.env` kind is found by a walk of
-the directory (at most 50000 entries or 15 ms, skipping `.git`, `node_modules`, `vendor`,
-`.direnv`, `.terraform` and `.venv`; a tree too large for that counts as holding one, so the
-search is masked and loses rtk's compression, and a `.env` inside a skipped directory is not
-masked by name), and its lines are recognised by the file name at the front of each output line, so
-`grep -h`, `rg --no-filename`, `--heading` and `-Z` searches (no name to read) and files
-protected only by a line of your `secret-paths` list are not masked that way; name the file.
+masked for a directory that holds a protected file.
+
+A search that reads only what it names is not such a search. `rg` or `grep -r` given only
+regular files reads those files, and `rg` with no path that is fed by a pipe, a heredoc or an
+input redirect reads that. Plain `rg` also skips hidden files, so a tree whose only protected
+files are hidden ones (a `.env`) is left alone, unless the call can open them: `--hidden`,
+`-uu`, any `-g` or `-t`, a `!` line in an ignore file that names the file, or a
+`RIPGREP_CONFIG_PATH` file that sets one of these.
+
+Both rules apply only when every word of the call is known as written. A variable, a command
+substitution, a brace, a dotted glob, a `cd` to an unknown place, or a command that also
+sources a file, evaluates text, defines an alias or a function, or sets `dotglob`, counts as a
+search of the whole tree, hidden files included; so does a flag the guard does not know. (A
+quoted `"$x"` right after `-e` is a pattern and is allowed.) Not seen: an `rg` alias,
+`dotglob` or a `RIPGREP_CONFIG_PATH` that only your shell profile sets, `!` lines in your
+global gitignore, and a search run from inside a listed directory such as `~/.aws` without
+naming it.
+
+The `.env` kind is found by a walk of the directory, skipping `.git`, `node_modules`,
+`vendor`, `.direnv`, `.terraform` and `.venv`. A tree of more than 20000 entries or 5000
+directories counts as holding one, so the search is masked and loses rtk's compression, and a
+`.env` inside a skipped directory is not masked by name. A 10 second limit, shared by all
+walks of one command, covers a filesystem that stalls, and is the longest the walk can take. Its lines are
+recognised by the file name at the front of each output line, so `grep -h`,
+`rg --no-filename`, `--heading` and `-Z` searches (no name to read) and files protected only
+by a line of your `secret-paths` list are not masked that way; name the file.
 
 ## Turning it off
 

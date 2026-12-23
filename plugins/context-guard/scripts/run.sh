@@ -14,7 +14,7 @@ cfg=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
 # The most recently installed guardrails binary.
 newest=
 for f in "$cfg"/plugins/data/guardrails-*/bin/*/guardrails "$cfg"/plugins/data/guardrails-*/bin/*/claude-tools; do
-	[ -x "$f" ] || continue
+	[ -s "$f" ] && [ -x "$f" ] || continue # an empty file runs as an empty script
 	if [ -z "$newest" ] || [ "$f" -nt "$newest" ]; then newest=$f; fi
 done
 base=

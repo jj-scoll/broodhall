@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+
+{#- The section a page sits in, so that "Options" and "Overview" say whose they are. -#}
+{% macro page_title() -%}
+  {%- set section = page.ancestors | first if page.ancestors else none -%}
+  {%- if page.meta and page.meta.title -%}
+    {{ page.meta.title }}
+  {%- elif page.is_homepage or not page.title -%}
+    {{ config.site_name }}
+  {%- elif section and page.title | striptags == "Overview" -%}
+    {{ section.title | striptags }} - {{ config.site_name }}
+  {%- elif section and section.title not in ["Guide", "Reference"] -%}
+    {{ page.title | striptags }} - {{ section.title | striptags }} - {{ config.site_name }}
+  {%- else -%}
+    {{ page.title | striptags }} - {{ config.site_name }}
+  {%- endif -%}
+{%- endmacro %}
+
+{% block htmltitle %}
+  <title>{{ page_title() }}</title>
+{% endblock %}
+
+{% block extrahead %}
+  {% set description = page.meta.description if page.meta and page.meta.description else config.site_description %}
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="{{ config.site_name }}">
+  <meta property="og:title" content="{{ page_title() | e }}">
+  <meta property="og:description" content="{{ description | e }}">
+  {% if page.canonical_url %}
+    <meta property="og:url" content="{{ page.canonical_url }}">
+  {% endif %}
+  <meta name="twitter:card" content="summary">
+{% endblock %}

@@ -17,9 +17,14 @@ Use `claude plugin enable guardrails@broodhall` to turn it back on.
 
 The launcher prints this at session start, with the plugin version and a reason in
 parentheses (older releases say `could not install claude-tools`). The session still starts,
-but until the binary installs every tool call is blocked with a message that says how to retry
-and opt out; with `fail_open` set they run unguarded instead. The next session start retries, and so does
-`sh "<plugin dir>/scripts/run.sh" install`. The reasons:
+and the notice says which of these applies until the binary installs:
+
+- An older version is installed: it keeps guarding. The other guardrails hooks are off.
+- No version is installed: every guarded tool call is blocked with a message that says how to
+  retry and opt out. With `fail_open` set the calls run unguarded instead.
+
+It tries again at the next session start, at a guarded tool call once 5 minutes have passed, and
+when you run `sh "<plugin dir>/scripts/run.sh" install`. The reasons:
 
 | Reason | Meaning |
 | --- | --- |
@@ -27,10 +32,12 @@ and opt out; with `fail_open` set they run unguarded instead. The next session s
 | `curl not found` | Install `curl`. |
 | `cannot write <dir>` | The plugin data directory is not writable. |
 | `download of <file> failed` | `curl` could not fetch the tarball within 60 seconds (or, for a plugin with no `checksums.txt` of its own, the release's within 30), or the platform has no release asset. |
-| `the plugin's checksums.txt is not for version <version>` | The `checksums.txt` in the plugin directory names another version than `plugin.json`. Nothing was downloaded. Update the plugin; if it persists, the release is broken: report it. |
+| `the plugin's checksums.txt is not for version <version>` | The `checksums.txt` in the plugin directory names another version than `plugin.json`. Nothing was downloaded. Update the plugin; if it persists, the release is broken: [open an issue](https://github.com/jj-scoll/broodhall/issues). |
 | `no checksum for <file> in the plugin's checksums.txt` | The `checksums.txt` in the plugin directory has no line for the tarball. It was not installed. |
-| `checksum mismatch against the plugin's checksums.txt` | The tarball in the release is not the one the release commit recorded. It was not installed. Do not work around it: report it. |
+| `checksum mismatch against the plugin's checksums.txt` | The tarball in the release is not the one the release commit recorded. It was not installed. Do not work around it: [report it privately](https://github.com/jj-scoll/broodhall/blob/main/SECURITY.md). |
 | `no checksum for <file> in the release's checksums.txt`, `checksum mismatch against the release's checksums.txt` | The same two, for a plugin with no `checksums.txt` of its own, which checks against the release's copy. See [How a download is checked](install.md#how-a-download-is-checked). |
+| `cannot run programs in <dir>/bin; is it mounted noexec?` | A test script written there did not run, so nothing was downloaded. |
+| `the new binary does not run here` | The downloaded binary is empty, or `guardrails version` failed with it or did not answer within 60 seconds. It was not installed. Report it, with your OS and CPU. |
 | `unpack failed` | `tar` could not extract the binary, or it could not be moved into place. |
 | `another install is running` | Another session was installing and did not finish within 90 seconds. Start a new session once it is done. |
 
@@ -67,8 +74,10 @@ first at `memory.log` in the plugin data directory, where the launcher writes it
 | `download of <file> failed` | `curl` could not fetch the archive (10 minute limit) or, for a plugin with no `checksums.txt` of its own, the release's (30 seconds). |
 | `the plugin's checksums.txt is not for version <version>` | The `checksums.txt` in the plugin directory names another version than `plugin.json`. Nothing was downloaded. |
 | `the plugin's checksums.txt has no entry for <file>` | The `checksums.txt` in the plugin directory has no line for the archive. It was not installed. |
-| `checksum mismatch for <file> against the plugin's checksums.txt` | The archive in the release is not the one the release commit recorded. It was not installed and is never run. Report it. |
+| `checksum mismatch for <file> against the plugin's checksums.txt` | The archive in the release is not the one the release commit recorded. It was not installed and is never run. [Report it privately](https://github.com/jj-scoll/broodhall/blob/main/SECURITY.md). |
 | `the release's checksums.txt has no entry for <file>`, `checksum mismatch for <file> against the release's checksums.txt` | The same two, for a plugin with no `checksums.txt` of its own. See [How a download is checked](install.md#how-a-download-is-checked). |
+| `cannot run programs in <dir>/bin (is it mounted noexec?)` | A test script written there did not run, so nothing was downloaded. |
+| `the new binary does not run here` | The downloaded binary is empty, or `memory version` failed with it or did not answer within 60 seconds. It was not installed. Report it, with your OS and CPU. |
 | `unpack of <file> failed` | `tar` could not unpack it, or it lacked the program or an extension. |
 | `<file> has no ext/<name>.duckdb_extension` | The archive lacks a DuckDB extension memory needs. It was not installed. |
 | `cannot write <dir>` | The plugin data directory is not writable. |

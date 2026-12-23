@@ -72,7 +72,7 @@ func memMCP(in io.Reader, out io.Writer, sock string) int {
 		Timeout: mcpMemdBudget,
 		Transport: &http.Transport{
 			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-				return (&net.Dialer{}).DialContext(ctx, "unix", sock)
+				return memdDial(ctx, sock)
 			},
 			DisableKeepAlives: true,
 		},
@@ -144,6 +144,7 @@ func mcpHandle(client *http.Client, line []byte) *mcpResponse {
 		var p struct {
 			Name      string         `json:"name"`
 			Arguments map[string]any `json:"arguments"`
+			Meta      map[string]any `json:"_meta"`
 		}
 		if err := json.Unmarshal(req.Params, &p); err != nil {
 			resp.Error = &mcpError{-32602, "invalid params"}
@@ -155,6 +156,9 @@ func mcpHandle(client *http.Client, line []byte) *mcpResponse {
 		}
 		if p.Arguments == nil {
 			p.Arguments = map[string]any{}
+		}
+		if p.Name == "work_state_write" {
+			mcpOrigin(p.Arguments, p.Meta)
 		}
 		text, isErr := mcpCall(client, p.Name, p.Arguments)
 		resp.Result = map[string]any{
@@ -207,7 +211,9 @@ func mcpCall(client *http.Client, name string, args map[string]any) (text string
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := client.Do(req)
 	if err != nil {
-		return "Error: memory is not reachable (" + mcpShortErr(err) + "). Start it with `memory serve`.", true
+		why, _, _ := memdDiagnose(memdDir())
+		return "Error: memory is not reachable (" + mcpShortErr(err) + "): " + why +
+			". The next Claude Code session starts it.", true
 	}
 	defer resp.Body.Close()
 	b, err := io.ReadAll(io.LimitReader(resp.Body, mcpMaxReply))

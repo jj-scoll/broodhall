@@ -112,7 +112,7 @@ fi
 
 refused "a guard that lets a force push through" allow-all good "force push was not blocked"
 refused "a guard that blocks everything" block-all good "ls did not pass"
-refused "a guardrails binary that crashes" crash good "ls did not pass"
+refused "a guardrails binary that crashes" crash good "the new binary does not run here"
 refused "a memory daemon that cannot be reached" good unreachable "did not answer a search"
 refused "DuckDB extensions that do not load" good no-quack "Quack"
 

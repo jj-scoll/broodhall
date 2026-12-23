@@ -2,27 +2,54 @@ package main
 
 // Destructive git verbs that throw away work git cannot bring back (the CLAUDE.md
 // destructive-command policy): branch -D, stash (bare, drop, clear), reset --hard,
-// checkout/restore of ".", clean -f, push --delete. They answer with PreToolUse "ask", so the user confirms each
+// checkout/restore of ".", checkout/switch --force, clean -f, push --delete and --mirror, and
+// worktree remove --force of a worktree with something to lose. They answer with PreToolUse "ask", so the user confirms each
 // one; they never block and never pass silently. Commands the shell parser rejects are read
 // as loose words instead (gitDestructiveText).
 
 import (
+	"path"
+	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 )
 
-// gitDestructive names the first destructive git invocation in cmds as rule and what it loses.
-func gitDestructive(cmds []simpleCmd) (rule, what string) {
+// gitDestructive names the first destructive git invocation in cmds, the parse of cmd, as
+// rule and what it loses.
+func gitDestructive(cmds []simpleCmd, cmd, cwd, home string) (rule, what string) {
+	proven := -1 // forced worktree removals shown to lose nothing, counted at the first one
 	for _, c := range cmds {
 		if len(c.Words) == 0 {
 			continue
 		}
 		sub, args := gitSub(c.Words)
-		if r, w := gitDestructiveArgs(sub, args); r != "" {
+		r, w := gitDestructiveArgs(sub, args)
+		if r == "git-worktree-remove" {
+			if proven < 0 {
+				proven = provenWorktreeRemovals(cmd, cwd, home)
+			}
+			if proven > 0 {
+				proven--
+				continue
+			}
+		}
+		if r != "" {
 			return r, w
 		}
 	}
 	return "", ""
+}
+
+// literalDir resolves p against dir, or "" when the text does not fix where it leads.
+func literalDir(dir, p, home string) string {
+	if p == "-" || strings.ContainsAny(p, "$`*?[{") || strings.HasPrefix(p, "~") && p != "~" && !strings.HasPrefix(p, "~/") {
+		return ""
+	}
+	if dir == "" && !filepath.IsAbs(p) && !strings.HasPrefix(p, "~") {
+		return ""
+	}
+	return resolveDir(dir, p, home)
 }
 
 var segSplit = regexp.MustCompile(`[;&|()` + "`" + `\n]`)
@@ -71,6 +98,61 @@ func hasArg(args []string, want ...string) bool {
 	return false
 }
 
+// hasLong reports whether args hold the long option full or a prefix of it, which git takes
+// when no other option begins the same way; a prefix of one letter is left alone.
+func hasLong(args []string, full ...string) bool {
+	for _, a := range args {
+		if a == "--" {
+			break
+		}
+		if len(a) > 3 && strings.HasPrefix(a, "--") && slices.ContainsFunc(full, func(f string) bool { return strings.HasPrefix(f, a) }) {
+			return true
+		}
+	}
+	return false
+}
+
+// hasWholeTree reports whether a pathspec means every file: ".", "*" or "**" however the
+// path is spelled, or the repository root by magic (":/", ":(top)").
+func hasWholeTree(args []string) bool {
+	return slices.ContainsFunc(args, func(a string) bool {
+		rest, magic := strings.CutPrefix(a, ":(top)")
+		if !magic {
+			rest, magic = strings.CutPrefix(a, ":/")
+		}
+		if magic && rest == "" {
+			return true
+		}
+		if rest == "" {
+			return false
+		}
+		p := path.Clean(rest)
+		return p == "." || p == "*" || p == "**"
+	})
+}
+
+// hasShort reports whether a short-option cluster before "--" holds flag; a letter in valued
+// ends its cluster, the rest being its value (-bfix names a branch).
+func hasShort(args []string, flag rune, valued string) bool {
+	for _, a := range args {
+		if a == "--" {
+			break
+		}
+		if len(a) < 2 || a[0] != '-' || a[1] == '-' {
+			continue
+		}
+		for _, c := range a[1:] {
+			if c == flag {
+				return true
+			}
+			if strings.ContainsRune(valued, c) {
+				break
+			}
+		}
+	}
+	return false
+}
+
 func gitDestructiveArgs(sub string, args []string) (rule, what string) {
 	flags := shortFlags(args)
 	switch sub {
@@ -86,18 +168,29 @@ func gitDestructiveArgs(sub string, args []string) (rule, what string) {
 			return "git-stash", "git stash " + args[0] + " deletes saved stashes for good"
 		}
 	case "reset":
-		if hasArg(args, "--hard") {
+		if hasLong(args, "--hard") {
 			return "git-reset-hard", "git reset --hard discards uncommitted changes and moves the branch"
 		}
 	case "checkout":
-		if hasArg(args, ".") {
+		if hasWholeTree(args) {
 			return "git-checkout-dot", "git checkout . overwrites every uncommitted change in the directory"
+		}
+		if hasLong(args, "--force") || hasShort(args, 'f', "bB") {
+			return "git-checkout-force", "git checkout --force switches branches over uncommitted changes and discards them"
+		}
+	case "switch":
+		if hasLong(args, "--force", "--discard-changes") || hasShort(args, 'f', "cC") {
+			return "git-checkout-force", "git switch --force switches branches over uncommitted changes and discards them"
+		}
+	case "worktree":
+		if len(args) > 0 && args[0] == "remove" && (hasLong(args, "--force") || hasShort(args[1:], 'f', "")) {
+			return "git-worktree-remove", "git worktree remove --force deletes a worktree with its uncommitted and untracked files"
 		}
 	case "restore":
 		// --staged alone only unstages; --worktree (or no --staged) overwrites files.
 		staged := hasArg(args, "--staged") || strings.Contains(flags, "S")
 		worktree := hasArg(args, "--worktree") || strings.Contains(flags, "W")
-		if hasArg(args, ".") && (!staged || worktree) {
+		if hasWholeTree(args) && (!staged || worktree) {
 			return "git-checkout-dot", "git restore . overwrites every uncommitted change in the directory"
 		}
 	case "clean":
@@ -109,6 +202,9 @@ func gitDestructiveArgs(sub string, args []string) (rule, what string) {
 		// a dry run deletes nothing.
 		if pushDryRun(args) {
 			break
+		}
+		if hasLong(args, "--mirror") {
+			return "git-push-mirror", "git push --mirror overwrites and deletes remote branches and tags to match this repository"
 		}
 		del := hasArg(args, "--delete") || strings.Contains(flags, "d")
 		for _, a := range args {

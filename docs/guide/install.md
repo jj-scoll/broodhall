@@ -1,3 +1,7 @@
+---
+description: "Install the broodhall plugins for Claude Code: requirements, commands, and what each plugin downloads."
+---
+
 # Install
 
 ```
@@ -13,7 +17,12 @@ Install only the plugins you want. guardrails, memory and rtk work on their own.
 dependency, so `claude plugin install context-guard@broodhall` installs guardrails too.
 
 Or inside a session, use the `/plugin` command and add the same marketplace and plugins.
-Start a new session afterwards.
+Start a new session afterwards. Claude Code 2.1.339 and newer also load a new plugin into sessions
+that are already open. Not checked with these plugins, which do part of their setup when a session
+starts, so a new session is the sure way.
+
+memory sends your tool calls to Anthropic to write its notes. Read
+[Before you install memory](../index.md#before-you-install-memory) first.
 
 The install of guardrails and context-guard says that some `userConfig` options are not set
 yet. That is expected: the defaults apply until you change them.
@@ -40,8 +49,9 @@ yet. That is expected: the defaults apply until you change them.
 
 ### context-guard
 
-- Claude Code 2.1.317 or newer. It is a hooks module, an early-access plugin kind, and was
-  not tried on older versions. Check yours with `claude --version`.
+- Claude Code 2.1.317 or newer. It is a [mod](https://code.claude.com/docs/en/plugins/mods/overview),
+  a plugin whose code runs inside Claude Code, and was not tried on older versions. Check yours
+  with `claude --version`.
 - The guardrails plugin, which Claude Code installs with it. Without guardrails the warn and
   block levels still work, but the clear after a handoff does not.
 

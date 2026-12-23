@@ -39,11 +39,25 @@ silently.
 | Command | Why it asks |
 | --- | --- |
 | `git reset --hard` | discards uncommitted changes and moves the branch |
-| `git checkout .` and `git restore .` | overwrites every uncommitted change in the directory |
+| `git checkout .` and `git restore .`, also spelled `./`, `:/` or `'*'` | overwrites every uncommitted change in the directory |
+| `git checkout -f` (`--force`), `git switch -f` (`--force`, `--discard-changes`) | switches branches over uncommitted changes and discards them |
+| `git worktree remove --force` (`-f`), unless the worktree is proven to have nothing to lose | deletes the worktree with its changes and untracked files. See below for what proven means |
+| `git push --mirror` | overwrites and deletes remote branches and tags to match this repository |
 | `git clean -f` (`-fd`, `--force`) | deletes untracked files for good |
 | `git branch -D`, or `-d` with `-f` | force-deletes a branch, even one with unmerged commits |
 | `git stash` (bare, or with a flag), `git stash drop`, `git stash clear` | moves uncommitted changes out of the working tree, or deletes saved stashes for good |
 | `git push --delete`, `-d`, or a refspec with no source (`origin :branch`) | deletes the branch or tag on the remote, and with it any commits only it holds |
+
+A forced worktree removal passes without asking only when all of this holds: every step before
+it in the command is one that writes nothing (`cd`, `ls`, `echo`, `grep`, `git status`,
+`log`, `diff`, `worktree list` and the like, with no redirect to a file and no substitution inside a redirect or heredoc); its words are written
+out; git is called without `--git-dir`, `-c` or a `GIT_` variable; and the worktree has no
+change, no untracked file, no submodule and no assume-unchanged or skip-worktree entry. The
+guard runs no program the repository names: where the repository's own config defines a
+filter, an include, a partial clone or the like, it asks without looking. Ignored files are
+deleted with the worktree and do not make it ask.
+
+A long option may be shortened as git allows (`--mirr`, `--forc`).
 
 ```text
 ASK: git reset --hard discards uncommitted changes and moves the branch. Confirm with the user before running it; prefer a reversible step (git stash push, a backup branch, git status first).

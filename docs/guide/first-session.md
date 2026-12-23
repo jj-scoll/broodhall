@@ -7,13 +7,13 @@ for its version and downloads it if it is missing, as described on the
 with a message that says how to retry; the notice and the [`fail_open`](../guardrails/options.md#fail_open)
 option cover the alternative. The next session start tries again.
 
-Run `/guardrails:setup` once to choose a profile and enter your email domains. See
-[Setup](../guardrails/setup.md).
+Run `/guardrails:setup` once. It shows you a harmless block first, then lets you choose a profile
+and enter your email domains. See [Setup](../guardrails/setup.md).
 
 ## Defaults
 
 Every guard family is on by default. The core blocks (recursive delete of `/`, `~`, `$HOME`, and a few
-top-level directories such as `/home`, `git push --force`, `dd if=`, fork bombs) cannot be turned off,
+top-level directories such as `/home`, `git push --force`, `dd` onto a device, fork bombs) cannot be turned off,
 and `disabled_guards` turns the optional families off. See
 [Options](../guardrails/options.md).
 

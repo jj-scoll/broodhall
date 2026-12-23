@@ -36,6 +36,15 @@ has one. When a segment starts with `cd` or `pushd` and a plain path, such as `c
   `cp` or `mv` onto it, `rm`, `chmod`, an editor, or a script interpreter such as `python`
   whose command names the file next to a write. `find` counts when it runs `-delete` or a
   `-exec` of a writing command.
+- **Interpreter scripts** of several lines (`python3 <<'EOF'`, `python -c`, `node -e`, `ruby -e`,
+  `perl -e` and the like) are judged by what they write, where that can be read: every write,
+  rename and removal goes to a plain string (or a name only ever set to plain strings), the
+  script imports only common file and text modules under their own names, and it starts no other
+  program. Then only the files written count, so reading a settings file and writing a report
+  elsewhere passes. Otherwise, and for a script too long to read, any of these paths as a string
+  in the script asks. This reading is a heuristic over the script's text, not a run of it. A path
+  the script assembles from pieces, one inside a longer command string it hands to a shell, and a
+  script kept in a file are not seen.
 
 The reply is the same for every route:
 
@@ -45,6 +54,27 @@ Claude Code settings files hold the hooks and permissions that guard every sessi
 
 The hook asks (`permissionDecision: ask`); the call waits for you and nothing is blocked
 outright.
+
+## Plugin hooks and mods
+
+The same guard asks before Claude writes anything else that runs on every session:
+
+- guardrails' own installed files, under a config directory's `plugins/cache/` and
+  `plugins/data/`, including removing those directories, and a config directory's record of
+  installed plugins (`plugins/installed_plugins.json`, `plugins/known_marketplaces.json`);
+- a mod under a config directory's `dev-mods/`;
+- the `hooks/` or `.claude-plugin/` of a skills-directory plugin,
+  `.claude/skills/<name>/` in a project or your home;
+- `claude plugin install`, `disable` and `uninstall` (and their short forms `i` and `remove`).
+
+Reading these files, `claude plugin list` and `validate`, a skill's `SKILL.md`, other plugins'
+installed files and a project's own `hooks/` directory pass. `/plugin` and Claude Code's
+updater are not tool calls, so they never ask. Installing by hand in your own terminal does
+not either. Putting a whole skill in place (`cp -r` or `git clone` into `.claude/skills/`) passes
+too, hooks included: that is how skills are commonly installed, so review one before you do.
+
+A command that asks and also reads a secret file or runs a SQL client is shown, and run if
+you approve it, with the same masking it would get on its own.
 
 ## What passes
 

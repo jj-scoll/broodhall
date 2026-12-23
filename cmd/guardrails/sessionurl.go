@@ -4,7 +4,7 @@ package main
 // never leaves the machine, yet the harness's own attribution reminder tells sessions to
 // add one (31 commits on one repo's main branch carried it). The gate sits at the boundary
 // so it catches every path (heredocs, -F files, editors, subagents): it blocks `git push`
-// when an unpushed commit message carries a session link, and `gh pr create|edit` when the
+// when an unpushed commit message carries a session link, and `gh pr create|edit|merge` when the
 // command text or a --body-file does. It also blocks `git commit` when the command text or
 // a -F file carries one, so the link never enters history and no rewrite is needed later.
 //
@@ -55,7 +55,7 @@ func gitUnpushed(dir string) string {
 }
 
 var (
-	pushFallback = regexp.MustCompile(`(?m)(?:^|[;&|(]\s*)git\s+(?:-\S+\s+)*push\b|(?:^|[;&|(]\s*)gh\s+(?:-\S+\s+)*pr\s+(?:create|edit)\b`)
+	pushFallback = regexp.MustCompile(`(?m)(?:^|[;&|(]\s*)git\s+(?:-\S+\s+)*push\b|(?:^|[;&|(]\s*)gh\s+(?:-\S+\s+)*pr\s+(?:create|edit|merge)\b`)
 	ghFileFlag   = regexp.MustCompile(`^(?:--body-file|-F)(?:=(.*))?$`)
 	// commitFileFlag is git commit's message-file flag: -F f, -Ff, --file f, --file=f.
 	commitFileFlag = regexp.MustCompile(`^(?:--file=|-F)(.+)$`)
@@ -125,7 +125,7 @@ func sessionURLRule(env *guardEnv, cmd string) decision {
 					i++
 				}
 			}
-			if i+1 < len(args) && args[i] == "pr" && (args[i+1] == "create" || args[i+1] == "edit") {
+			if i+1 < len(args) && args[i] == "pr" && (args[i+1] == "create" || args[i+1] == "edit" || args[i+1] == "merge") {
 				egress = true
 				for j := i + 2; j < len(args); j++ {
 					m := ghFileFlag.FindStringSubmatch(args[j])

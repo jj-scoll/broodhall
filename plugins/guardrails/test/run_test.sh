@@ -36,6 +36,7 @@ mkstub() {
 	cat >"$1" <<'EOF'
 #!/bin/sh
 [ "${1-}" = doctor ] && exit 0
+[ "${1-}" = version ] && { echo "args=version"; exit 0; }
 echo "args=$* off=${CLAUDE_TOOLS_OFF-unset} allow=${CLAUDE_TOOLS_PII_ALLOW-unset} observe=${CLAUDE_TOOLS_OBSERVE-unset} goff=${GUARDRAILS_OFF-unset} gallow=${GUARDRAILS_PII_ALLOW-unset} stdin=$(cat)"
 exit 3
 EOF
@@ -699,6 +700,219 @@ for t in 1 2 3 4 5 6 7 8 9 10 11 12; do
 	[ "$(grep -c 'tar.gz' "$c/path/curl.log")" = 1 ] || racefail="$racefail race-$t:downloads=$(grep -c 'tar.gz' "$c/path/curl.log") [curl.log: $(cat "$c/path/curl.log")] [install.log: $(cat "$c/data/install.log" 2>/dev/null)] [i: $(cat "$c/i")]"
 done
 if [ -z "$racefail" ]; then ok "first-install race: no guard blocks and the release downloads once (12 trials)"; else bad "first-install race: no guard blocks and the release downloads once (12 trials)" "$racefail"; fi
+
+# --- a binary that cannot run is never activated, and an empty one counts as missing -------
+# The launcher runs a downloaded binary once before it moves it into place. A release whose
+# binary crashes or is empty, or a data dir that cannot run programs (noexec), then leaves the
+# older version guarding instead of replacing it with something that cannot.
+
+# badrelease <dir> <crash|empty>: a release with a valid checksum and an unusable binary.
+badrelease() {
+	mkdir -p "$1/v$ver" "$1/work"
+	case $2 in
+	crash) printf '#!/bin/sh\necho boom >&2\nexit 2\n' >"$1/work/guardrails" ;;
+	empty) : >"$1/work/guardrails" ;;
+	esac
+	chmod +x "$1/work/guardrails"
+	tar -czf "$1/v$ver/$asset" -C "$1/work" guardrails
+	(cd "$1/v$ver" && $sum "$asset" >checksums.txt)
+}
+
+# noexec <dir>: shims that stand in for a noexec mount, which needs root: nothing written
+# under the data dir can be made executable, so it neither passes -x nor runs.
+noexec() {
+	mkdir -p "$1"
+	cat >"$1/chmod" <<EOF
+#!/bin/sh
+case "\$*" in *"$c/data"*) exit 0 ;; esac
+exec $(command -v chmod) "\$@"
+EOF
+	cat >"$1/tar" <<EOF
+#!/bin/sh
+$(command -v tar) "\$@" || exit
+dir= prev=
+for a; do [ "\$prev" = -C ] && dir=\$a; prev=\$a; done
+[ -z "\$dir" ] || $(command -v chmod) -x "\$dir"/guardrails 2>/dev/null
+exit 0
+EOF
+	$(command -v chmod) +x "$1/chmod" "$1/tar"
+}
+
+downloads() { n=$(grep -c 'tar.gz' "$c/path/curl.log" 2>/dev/null); echo "${n:-0}"; }
+lockfree() { w=0; while [ -d "$c/data/bin/.install-lock" ] && [ $w -lt 100 ]; do sleep 0.1; w=$((w + 1)); done; }
+
+for kind in crash empty noexec; do
+	for older in none older; do
+		name="$kind release, $older version beside it"
+		newcase "unusable-$kind-$older"
+		mkslowcurl "$c/path" 0
+		if [ "$kind" = noexec ]; then
+			mkrelease "$c/rel"
+			noexec "$c/path"
+		else
+			badrelease "$c/rel" "$kind"
+		fi
+		[ "$older" = older ] && mkid "$c/data/bin/0.0.1/guardrails" old1
+		export CLAUDE_TOOLS_RELEASE_URL=file://$c/rel
+		old_path=$PATH
+		PATH=$c/path:$PATH
+		for i in 1 2 3; do
+			hook pre-tool-use
+			lockfree
+		done
+		PATH=$old_path
+		if [ "$older" = older ]; then
+			case $out in
+			*"from=old1"*) ok "$name: the older version keeps guarding" ;;
+			*) bad "$name: the older version keeps guarding" "rc=$rc out=$out err=$err" ;;
+			esac
+		else
+			expect_blocked "$name: the guard blocks"
+		fi
+		[ ! -e "$c/data/bin/$ver/guardrails" ] && ok "$name: nothing is activated" || bad "$name: nothing is activated" "$(ls -l "$c/data/bin/$ver")"
+		# One download per 5 minutes after a failure; none when the dir cannot run programs.
+		max=1
+		[ "$kind" != noexec ] || max=0
+		[ "$(downloads)" -le "$max" ] && ok "$name: three calls download at most $max time(s)" || bad "$name: three calls download at most $max time(s)" "downloads: $(downloads)"
+		PATH=$c/path:$PATH sh "$run_sh" install </dev/null >"$c/o1" 2>&1
+		case $(cat "$c/o1") in
+		*"does not run"* | *"cannot run programs"*) ok "$name: the notice says why" ;;
+		*) bad "$name: the notice says why" "$(cat "$c/o1")" ;;
+		esac
+	done
+done
+
+# An empty file where the binary should be (a power loss after an install) is not a binary:
+# sh runs an empty file and exits 0, which is every guard switched off without a word.
+for older in none older; do
+	newcase "zero-installed-$older"
+	mkrelease "$c/rel"
+	mkdir -p "$c/data/bin/$ver"
+	: >"$c/data/bin/$ver/guardrails"
+	chmod +x "$c/data/bin/$ver/guardrails"
+	[ "$older" = older ] && mkid "$c/data/bin/0.0.1/guardrails" old1
+	export CLAUDE_TOOLS_RELEASE_URL=file://$c/rel
+	hook pre-tool-use
+	if [ "$rc" = 3 ]; then ok "empty installed binary, $older beside it: the call is still guarded"; else bad "empty installed binary, $older beside it: the call is still guarded" "rc=$rc out=$out err=$err"; fi
+	w=0; while [ ! -s "$c/data/bin/$ver/guardrails" ] && [ $w -lt 100 ]; do sleep 0.1; w=$((w + 1)); done
+	[ -s "$c/data/bin/$ver/guardrails" ] && ok "empty installed binary, $older beside it: it is installed again" || bad "empty installed binary, $older beside it: it is installed again" "log: $(cat "$c/data/install.log" 2>/dev/null)"
+	lockfree
+done
+
+newcase zero-older
+mkid "$c/data/bin/0.0.1/guardrails" old1
+mkdir -p "$c/data/bin/0.0.2"
+: >"$c/data/bin/0.0.2/guardrails"
+chmod +x "$c/data/bin/0.0.2/guardrails"
+hook pre-tool-use
+case $out in
+*"from=old1"*) ok "an empty newer version is skipped for the older good one" ;;
+*) bad "an empty newer version is skipped for the older good one" "rc=$rc out=$out err=$err" ;;
+esac
+
+# The plugin directory is never written, so a read-only one installs and guards.
+newcase readonly-plugin
+mkrelease "$c/rel"
+cp -R "$root" "$c/plugin"
+chmod -R a-w "$c/plugin"
+export CLAUDE_PLUGIN_ROOT=$c/plugin CLAUDE_TOOLS_RELEASE_URL=file://$c/rel
+sh "$c/plugin/scripts/run.sh" install </dev/null >"$c/o1" 2>&1
+sh "$c/plugin/scripts/run.sh" pre-tool-use <<<'{"tool_name":"Bash"}' >"$c/out" 2>"$c/err"
+rc=$?
+chmod -R u+w "$c/plugin"
+[ "$rc" = 3 ] && [ ! -s "$c/o1" ] && ok "a read-only plugin directory installs and guards" || bad "a read-only plugin directory installs and guards" "rc=$rc o1=$(cat "$c/o1") err=$(cat "$c/err")"
+
+
+# --- the failed-install notice says what the guards are doing ------------------------------
+# With an older version installed, the guards run it: the notice must not say that tool calls
+# are blocked or that the guards are off, with fail_open or without.
+for open in "" true; do
+	for older in none older; do
+		name="failed install notice, fail_open=${open:-unset}, $older version beside it"
+		newcase "notice-${open:-unset}-$older"
+		[ "$older" = older ] && mkid "$c/data/bin/0.0.1/guardrails" old1
+		n=$(CLAUDE_PLUGIN_OPTION_FAIL_OPEN=$open sh "$run_sh" install </dev/null 2>/dev/null)
+		case $older:$open in
+		older:*) want="still guarding with 0.0.1" unwanted="blocked|guards are off" ;;
+		none:) want="guarded tool calls are blocked until it installs" unwanted="still guarding" ;;
+		none:true) want="its guards are off until it installs" unwanted="still guarding|blocked" ;;
+		esac
+		if printf %s "$n" | grep -qF "$want" && ! printf %s "$n" | grep -qE "$unwanted"; then ok "$name"; else bad "$name" "$n"; fi
+		case $n in
+		*"next session start"*"5 minutes"*) ok "$name: says when it retries" ;;
+		*) bad "$name: says when it retries" "$n" ;;
+		esac
+		printf %s "$n" | jq -e .systemMessage >/dev/null 2>&1 && ok "$name: is JSON" || bad "$name: is JSON" "$n"
+	done
+done
+
+# GUARDRAILS_BIN names the binary, so there is no older version to fall back on.
+newcase notice-override
+mkid "$c/data/bin/0.0.1/guardrails" old1
+n=$(GUARDRAILS_BIN=$c/nothing sh "$run_sh" install </dev/null 2>/dev/null)
+case $n in
+*"still guarding"*) bad "with GUARDRAILS_BIN set the notice claims no older version" "$n" ;;
+*) ok "with GUARDRAILS_BIN set the notice claims no older version" ;;
+esac
+
+
+# --- the trial run of a new binary is bounded and leaves nothing behind ---------------------
+# trialrelease <dir> <good|crash|hang>: a release with a valid checksum. The hanging binary
+# records its pid and sleeps in place.
+trialrelease() {
+	mkdir -p "$1/v$ver" "$1/work"
+	case $2 in
+	good) printf '#!/bin/sh\nexit 0\n' ;;
+	crash) printf '#!/bin/sh\nexit 2\n' ;;
+	hang) printf '#!/bin/sh\necho $$ >"%s"\nexec sleep 30\n' "$1/pid" ;;
+	esac >"$1/work/guardrails"
+	chmod +x "$1/work/guardrails"
+	tar -czf "$1/v$ver/$asset" -C "$1/work" guardrails
+	(cd "$1/v$ver" && $sum "$asset" >checksums.txt)
+}
+# A limit no other process is sleeping for, so a watchdog's sleep left behind can be found.
+dogsleep=$((600 + $$ % 300))
+for kind in good crash hang; do
+	for older in none older; do
+		name="trial of a $kind binary, $older version beside it"
+		newcase "trial-$kind-$older"
+		trialrelease "$c/rel" "$kind"
+		[ "$older" = older ] && mkid "$c/data/bin/0.0.1/guardrails" old1
+		export CLAUDE_TOOLS_RELEASE_URL=file://$c/rel
+		limit=$dogsleep
+		[ "$kind" != hang ] || limit=2
+		t0=$(date +%s)
+		GUARDRAILS_TRIAL_WAIT=$limit sh "$run_sh" install </dev/null >"$c/o1" 2>&1
+		secs=$(($(date +%s) - t0))
+		left=$(ls -d "$c/data/bin"/.download.* "$c/data/bin/.install-lock" 2>/dev/null)
+		[ -z "$left" ] && ok "$name: no temp dir or lock left" || bad "$name: no temp dir or lock left" "$left"
+		! pgrep -f "^sleep $dogsleep\$" >/dev/null && ok "$name: the watchdog does not outlive it" || bad "$name: the watchdog does not outlive it" "sleep $dogsleep still runs"
+		case $kind in
+		good)
+			[ -e "$c/data/bin/$ver/guardrails" ] && ok "$name: installed" || bad "$name: installed" "$(cat "$c/o1")"
+			;;
+		*)
+			[ ! -e "$c/data/bin/$ver/guardrails" ] && [ -e "$c/data/bin/.fail-$ver" ] && grep -q 'does not run here' "$c/o1" && ok "$name: a failed install" || bad "$name: a failed install" "$(cat "$c/o1"; ls "$c/data/bin")"
+			;;
+		esac
+		if [ "$kind" = hang ]; then
+			[ "$secs" -lt 20 ] && ok "$name: ends at the limit" || bad "$name: ends at the limit" "took ${secs}s"
+			! kill -0 "$(cat "$c/rel/pid")" 2>/dev/null && ok "$name: the binary is killed" || bad "$name: the binary is killed" "pid $(cat "$c/rel/pid") still runs"
+		fi
+	done
+done
+
+
+# --- extraction does not restore the archive's owner -----------------------------------------
+# As root, tar otherwise keeps the builder's uid on the binary, and fails where it is unmapped.
+newcase tar-owner
+mkrelease "$c/rel"
+mkdir -p "$c/shim"
+printf '#!/bin/sh\necho "$1" >>"%s"\nexec %s "$@"\n' "$c/tar.log" "$(command -v tar)" >"$c/shim/tar"
+chmod +x "$c/shim/tar"
+CLAUDE_TOOLS_RELEASE_URL=file://$c/rel PATH=$c/shim:$PATH sh "$run_sh" install </dev/null >"$c/o1" 2>&1
+if [ -x "$c/data/bin/$ver/guardrails" ] && grep -q '^-x.*o' "$c/tar.log"; then ok "extraction does not restore the owner"; else bad "extraction does not restore the owner" "tar $(cat "$c/tar.log") $(cat "$c/o1")"; fi
+
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" = 0 ]

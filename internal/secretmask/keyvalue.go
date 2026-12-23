@@ -408,6 +408,12 @@ func escapedSpans(s string) (out []Span) {
 // isSecretKey: password, api_token, clientSecret, secret-key, --password, AUTH, ...
 func isSecretKey(key string) bool { return secretKeyRE.MatchString(normKey(key)) }
 
+// IsSecretKey, NormKey and Maskable let a caller that parsed the text itself judge a key and
+// its value the way Mask does.
+func IsSecretKey(key string) bool { return isSecretKey(key) }
+func NormKey(key string) string   { return normKey(key) }
+func Maskable(v string) bool      { return maskable(v) }
+
 func normKey(key string) string {
 	return strings.NewReplacer("-", "_", ".", "_").Replace(strings.ToUpper(camelRE.ReplaceAllString(key, "${1}_$2")))
 }

@@ -36,18 +36,21 @@ var commands = map[string]func(args []string) int{
 	"version":         func([]string) int { return memVersionTo(os.Stdout) },
 	"handover":        func([]string) int { return memHandoverCmd(os.Stdout) },
 	"gc":              memGCCmd,
+	"forget":          memForgetCmd,
+	"backup":          memBackupCmd,
+	"restore":         memRestoreCmd,
 }
 
 func main() { os.Exit(run(os.Args[1:], os.Stderr)) }
 
 func run(args []string, stderr io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "usage: memory <serve|context|lookup|compact-capture|mcp|cost|resume|import|version>")
+		fmt.Fprintln(stderr, "usage: memory <serve|context|lookup|compact-capture|mcp|cost|resume|import|forget|backup|restore|version>")
 		return 2
 	}
 	cmd, ok := commands[args[0]]
 	if !ok {
-		fmt.Fprintf(stderr, "memory: unknown subcommand %q (want %s)\n", args[0], "serve|context|lookup|compact-capture|mcp|cost|resume|import|version")
+		fmt.Fprintf(stderr, "memory: unknown subcommand %q (want %s)\n", args[0], "serve|context|lookup|compact-capture|mcp|cost|resume|import|forget|backup|restore|version")
 		return 2
 	}
 	return cmd(args[1:])
@@ -78,11 +81,12 @@ func memLookup(in io.Reader, out io.Writer) int {
 		ToolInput map[string]any `json:"tool_input"`
 		AgentID   string         `json:"agent_id"`
 		AgentID2  string         `json:"agentId"`
+		SessionID string         `json:"session_id"`
 	}
 	if json.Unmarshal(data, &p) != nil {
 		return 0
 	}
-	if t := memdToolLookup(p.ToolName, p.ToolInput, p.Cwd, p.AgentID != "" || p.AgentID2 != ""); t != "" {
+	if t := memdToolLookup(p.ToolName, p.ToolInput, p.Cwd, p.SessionID, p.AgentID != "" || p.AgentID2 != ""); t != "" {
 		emitContext(out, "PreToolUse", t)
 	}
 	return 0

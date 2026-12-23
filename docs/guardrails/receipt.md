@@ -19,5 +19,9 @@ guards · masked 2 (secret-mask) · asked 1 (egress) · nudged 4 (read-dedup 3, 
   values.
 - At Stop it also marks asks that nothing followed up as not run, for `guard-report`. The
   receipt line does not show outcomes.
+- It also prints what [config-gate](config-gate.md) queued, since Claude Code shows nothing
+  from that hook: which settings file it judged and why. That text names rules and hook
+  commands, with token shapes masked. It is kept apart from the ledger, and removed once
+  printed.
 - The hook fails open: it always exits 0 and makes no Stop decision, so a missing or unreadable
   ledger never blocks Stop.

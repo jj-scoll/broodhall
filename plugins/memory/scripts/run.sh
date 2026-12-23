@@ -13,9 +13,11 @@
 #   run.sh mcp             exec the MCP stdio server; with no binary for this version it serves from the
 #                          newest installed older one, or waits (bounded) for the install, else exits 0
 #   run.sh <subcommand>    run `memory <subcommand>` with the hook's stdin, bounded by a timeout
+#   run.sh lookup          as above without the launcher's timeout: the binary and hooks.json bound it
 #
 # Test seams: MEMORY_BIN (binary path, skips install), MEMORY_RELEASE_URL (download base),
-# MEMORY_HOOK_TIMEOUT (seconds, default 3), MEMORY_NO_DAEMON=1 (do not start the daemon).
+# MEMORY_HOOK_TIMEOUT (seconds, default 3), MEMORY_NO_DAEMON=1 (do not start the daemon),
+# MEMORY_TRIAL_WAIT (seconds a new binary has to answer `version`, default 60).
 root=${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}
 ver=$(sed -n 's/^ *"version": *"\([^"]*\)".*/\1/p' "$root/.claude-plugin/plugin.json" 2>/dev/null)
 # Claude Code sets CLAUDE_PLUGIN_DATA for hooks and MCP. Run from a terminal, the launcher finds
@@ -40,7 +42,7 @@ dest=$data/bin/$ver/memory
 bin=${MEMORY_BIN:-$dest}
 limit=${MEMORY_HOOK_TIMEOUT:-3}
 log=$data/memory.log
-mkdir -p "$data" 2>/dev/null
+[ -d "$data" ] || mkdir -p "$data" 2>/dev/null
 # The subshell matters: a failed redirect on the `:` special builtin aborts a POSIX shell.
 ( : >>"$log" ) 2>/dev/null || log=/dev/null
 
@@ -51,6 +53,10 @@ log() {
 		printf '%s memory: %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >>"$log"
 	fi
 }
+
+# usable <file>: an executable file with something in it. A power loss just after an install can
+# leave the binary empty, which sh runs as an empty script: memory off, and never reinstalled.
+usable() { [ -f "$1" ] && [ -s "$1" ] && [ -x "$1" ]; }
 
 # The installed binary loads the DuckDB extensions shipped in its own tarball; MEMORY_BIN (a
 # local build) keeps the binary's default. The state dir is the binary's choice (MEMORY_DIR,
@@ -63,11 +69,34 @@ if [ -z "${XDG_RUNTIME_DIR-}" ]; then
 	export XDG_RUNTIME_DIR
 fi
 
+# trial <binary>: runs `<binary> version` and kills it after $trial_s seconds (macOS has no
+# timeout command): without that, one that hangs keeps the installer alive, and each lock
+# takeover adds another. The watchdog takes its sleep with it when the trial ends first: with
+# SIGKILL, as a TERM sent before the sleep has exec'd can be lost.
+trial_s=${MEMORY_TRIAL_WAIT:-60}
+trial() {
+	"$1" version >/dev/null 2>&1 </dev/null &
+	child=$!
+	(
+		exec >/dev/null 2>&1 </dev/null
+		trap 'kill -9 $!; exit 0' TERM
+		sleep "$trial_s" &
+		wait $!
+		kill -9 "$child"
+	) &
+	dog=$!
+	wait "$child" 2>/dev/null
+	rc=$?
+	kill "$dog" 2>/dev/null
+	wait "$dog" 2>/dev/null
+	return "$rc"
+}
+
 # install_bin downloads, verifies and unpacks the release binary. It runs in a subshell
 # (the parentheses) so its cleanup trap and exits stay local. A failure leaves a stamp so a
 # machine without network does not pay the download timeout at every session start.
 install_bin() (
-	[ -x "$bin" ] && exit 0
+	usable "$bin" && exit 0
 	fail() {
 		log "install of memory $ver failed: $1; memory is off this session"
 		touch "$data/bin/.fail-$ver" 2>/dev/null
@@ -103,6 +132,10 @@ install_bin() (
 	fi
 	if ! { mkdir -p "$data/bin" && tmp=$(mktemp -d "$data/bin/.download.XXXXXX"); }; then fail "cannot write $data"; fi
 	trap 'rm -rf "$tmp"' EXIT
+	# A data dir that cannot run programs (mounted noexec) would take the download and then
+	# never use it, so find that out first.
+	{ printf '#!/bin/sh\n' >"$tmp/probe" && chmod +x "$tmp/probe" && "$tmp/probe"; } 2>/dev/null ||
+		fail "cannot run programs in $data/bin (is it mounted noexec?)"
 	# The install runs in the background (see bg_install), so a slow link only needs to finish
 	# within 10 minutes.
 	if ! { curl -fsSL --connect-timeout 5 --max-time 600 -o "$tmp/$asset" "$base/v$ver/$asset" && {
@@ -118,10 +151,14 @@ install_bin() (
 	[ "${#want}" -eq 64 ] || fail "$from has no entry for $asset"
 	[ "$got" = "$want" ] || fail "checksum mismatch for $asset against $from"
 	# The extensions go in first and the binary last, so an installed binary always has them.
-	tar -xJf "$tmp/$asset" -C "$tmp" memory ext >/dev/null 2>&1 || fail "unpack of $asset failed (it must hold memory and ext/)"
+	tar -xoJf "$tmp/$asset" -C "$tmp" memory ext >/dev/null 2>&1 || fail "unpack of $asset failed (it must hold memory and ext/)"
 	for e in fts httpfs quack; do
 		[ -f "$tmp/ext/$e.duckdb_extension" ] || fail "$asset has no ext/$e.duckdb_extension"
 	done
+	# Run it once before it becomes the installed binary: an empty one, or one that cannot
+	# start here, is not installed.
+	{ [ -s "$tmp/memory" ] && trial "$tmp/memory"; } ||
+		fail "the new binary does not run here"
 	if ! { mkdir -p "${dest%/*}" && rm -rf "${dest%/*}/ext" && mv -f "$tmp/ext" "${dest%/*}/ext" &&
 		mv -f "$tmp/memory" "$dest"; }; then
 		fail "install into ${dest%/*} failed"
@@ -189,7 +226,7 @@ newest_installed() {
 		v=${d##*/}
 		[ "$v" = "$ver" ] && continue
 		case $v in *[!0-9.]*) continue ;; esac
-		[ -x "$d/memory" ] && printf '%s %s\n' "$v" "$d/memory"
+		usable "$d/memory" && printf '%s %s\n' "$v" "$d/memory"
 	done | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1 | cut -d' ' -f2-
 }
 
@@ -210,11 +247,11 @@ mcp_without_binary() {
 		exec "$older" mcp
 	fi
 	n=${MEMORY_MCP_WAIT:-25}
-	while [ "$n" -gt 0 ] && [ -d "$lock" ] && [ ! -x "$bin" ]; do
+	while [ "$n" -gt 0 ] && [ -d "$lock" ] && ! usable "$bin"; do
 		sleep 1
 		n=$((n - 1))
 	done
-	[ -x "$bin" ] && exec "$bin" mcp
+	usable "$bin" && exec "$bin" mcp
 	log "mcp: no binary at $bin"
 }
 
@@ -265,16 +302,32 @@ spool_raw() {
 main() {
 	mode=${1-}
 	if [ "$mode" = mcp ]; then
-		[ -x "$bin" ] && exec "$bin" mcp
+		usable "$bin" && exec "$bin" mcp
 		mcp_without_binary
 		return 0
 	fi
-	# `cost`, `resume` and `import` are run by a person at a terminal: no hook payload on stdin (a terminal
-	# never sends EOF; `resume` reads its pick from it) and no hook watchdog.
-	if [ "$mode" = cost ] || [ "$mode" = resume ] || [ "$mode" = import ]; then
+	# These are run by a person at a terminal: no hook payload on stdin (a terminal never sends EOF;
+	# `resume` reads its pick from it and `forget` its confirmation) and no hook watchdog.
+	case $mode in
+	cost | resume | import | forget | backup | restore)
 		shift
-		[ -x "$bin" ] && exec "$bin" "$mode" "$@"
+		usable "$bin" && exec "$bin" "$mode" "$@"
 		echo "memory: not installed yet; start a Claude Code session first" >&2
+		return 0
+		;;
+	esac
+	# `lookup` runs before every edit, so it gets no temp dir and no watchdog: the binary bounds
+	# its own work and hooks.json bounds the hook. Not exec: a Go panic exits 2, which from a
+	# PreToolUse hook would block the edit.
+	if [ "$mode" = lookup ]; then
+		if ! usable "$bin"; then
+			cat >/dev/null
+			log "no binary at $bin"
+		elif out=$("$bin" lookup 2>>"$log"); then
+			[ -z "$out" ] || printf '%s\n' "$out"
+		else
+			log "memory lookup exited $?"
+		fi
 		return 0
 	fi
 	tmpd=$(mktemp -d "${TMPDIR:-/tmp}/memory-hook.XXXXXX" 2>/dev/null) || { log "no temp dir"; cat >/dev/null; return 0; }
@@ -288,7 +341,7 @@ main() {
 		rm -rf "$lock"
 		;;
 	session-start)
-		if [ -x "$bin" ]; then
+		if usable "$bin"; then
 			start_daemon
 			emit context
 		else
@@ -296,11 +349,11 @@ main() {
 		fi
 		;;
 	compact-capture) # PostCompact: no stdout, and the summary must not be lost
-		if [ -x "$bin" ] && run_bounded "$@"; then :; else spool_raw; fi
+		if usable "$bin" && run_bounded "$@"; then :; else spool_raw; fi
 		;;
 	"") log "usage: run.sh session-start|install|mcp|<subcommand>" ;;
 	*)
-		if [ -x "$bin" ]; then emit "$@"; else log "no binary at $bin"; fi
+		if usable "$bin"; then emit "$@"; else log "no binary at $bin"; fi
 		;;
 	esac
 	return 0

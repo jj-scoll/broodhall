@@ -20,10 +20,16 @@ The call does not run. The hook exits with status 2 and the message goes back to
 | `rm` | It is recursive and forced (`-rf`, `-fr`, `-r -f`, `--recursive --force`) and a target is exactly `/`, `~`, `$HOME`, your home directory, `/home`, `/nix` or `/storage`. A trailing `/` or `/*` counts as the same target, and so does the same path written another way: `/home/../home/you`, `$HOME/../you`, `T=~; rm -rf "$T"`, or a glob that can match it (`/hom[e]/you`, `/h*`). |
 | `dd` | It writes to a device: an `of=` under `/dev/`. An image file (`dd if=/dev/zero of=disk.img`) passes. |
 | Fork bomb | The `:(){ :|:& };:` form. |
-| Redirect | Output (`>`, `>>`, <code>&gt;&#124;</code>, `&>`, `&>>`) written to a path under `/etc/`. |
+| Redirect | Output (`>`, `>>`, <code>&gt;&#124;</code>, `&>`, `&>>`) written to a path under `/etc/` |
 | `chmod` | Recursive, with any mode, on one of the same protected targets as `rm`. It rewrites every mode below the target and nothing records the old ones, so `000` or `go-rwx` is as lasting as `777`. |
 | `chown` | Recursive on one of the same protected targets as `rm`. |
 | `docker` / `podman` | `run` or `create` with `--privileged` or a mount of `/dev`. |
+
+Writes a command makes itself ask instead of blocking, because `... | sudo tee /etc/x` is how
+install guides add a file: `tee`, `cp`, `mv`, `install` or `sed -i` whose written file is
+under `/etc/` or is a disk device (`/dev/sda`, `/dev/nvme0n1`), `mkfs` or `wipefs -a` of a
+disk (also after a `cd` into `/etc`), and a redirect onto a disk. A source under `/etc/` is a read and passes, and so does an
+image file.
 
 The rules read the parsed command, so they also see these inside `sudo`, `cd x && ...`,
 `bash -c '...'` and `ssh host '...'`.

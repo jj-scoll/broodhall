@@ -11,9 +11,10 @@ import (
 
 // Paths is the fixed list of protected paths (~ is the home directory; globs allowed).
 // ~/.config/mark.toml is the config of mark (github.com/kovetskiy/mark, Markdown to
-// Confluence), which holds an Atlassian API token in plain text.
+// Confluence), which holds an Atlassian API token in plain text. ~/.claude.json holds the
+// env and headers of MCP servers, as .mcp.json in Names does.
 var Paths = []string{
-	"~/.config/mark.toml",
+	"~/.config/mark.toml", "~/.claude.json",
 	"~/.aws/credentials", "~/.aws/sso/cache/*.json", "~/.aws/cli/cache/*.json",
 	"~/.ssh/id_rsa", "~/.ssh/id_ecdsa", "~/.ssh/id_ed25519", "~/.ssh/id_ecdsa_sk", "~/.ssh/id_ed25519_sk",
 	"~/.netrc", "~/.pgpass", "~/.docker/config.json", "~/.config/gh/hosts.yml",
@@ -25,7 +26,7 @@ var Paths = []string{
 // Names are file names protected in any directory (filepath.Match on the base name), and
 // Skip the templates among them that hold no secret.
 var (
-	Names = []string{".env", ".env.*", ".npmrc", ".pypirc", ".git-credentials", "*.tfvars", "*.pem"}
+	Names = []string{".env", ".env.*", ".npmrc", ".pypirc", ".git-credentials", "*.tfvars", "*.pem", ".mcp.json"}
 	Skip  = []string{".env.example", ".env.sample", ".env.template"}
 )
 
@@ -38,7 +39,8 @@ func Named(base string) bool {
 }
 
 // Match reports whether the absolute, cleaned path p is a protected file: one of Paths with
-// ~ taken as home, a protected name, or .credentials.json right in a ~/.claude* directory.
+// ~ taken as home, a protected name, or .credentials.json or .claude.json right in a
+// ~/.claude* directory.
 // It does not resolve symlinks or read the disk, and it does not know the lines a user adds
 // to guardrails' secret-paths file.
 func Match(p, home string) bool {
@@ -58,5 +60,6 @@ func Match(p, home string) bool {
 		}
 	}
 	d := filepath.Dir(p)
-	return filepath.Base(p) == ".credentials.json" && filepath.Dir(d) == home && strings.HasPrefix(filepath.Base(d), ".claude")
+	base := filepath.Base(p)
+	return (base == ".credentials.json" || base == ".claude.json") && filepath.Dir(d) == home && strings.HasPrefix(filepath.Base(d), ".claude")
 }

@@ -61,7 +61,7 @@ func newLookupFixture(t *testing.T, reply string) *lookupFixture {
 	t.Setenv("CLAUDE_PROJECT_DIR", "")
 	t.Setenv("MEMORY_LOOKUP_SHELL", "")
 	oldL, oldP := memdLookup, memdProjectKey
-	memdLookup = func(path, project string) string {
+	memdLookup = func(path, project, _ string) string {
 		f.calls.Add(1)
 		f.lastPath.Store(path)
 		f.lastProject.Store(project)
@@ -133,7 +133,7 @@ func TestMemdLookupHangingSocketRespectsBudget(t *testing.T) {
 	t.Setenv("XDG_RUNTIME_DIR", dir)
 	os.Rename(sock, filepath.Join(dir, "memory.sock"))
 	start := time.Now()
-	got := memdLookup("/x/y.go", "p")
+	got := memdLookup("/x/y.go", "p", "")
 	el := time.Since(start)
 	t.Logf("hanging socket lookup took %v", el)
 	if got != "" || el > memLookupBudget+50*time.Millisecond {
@@ -144,7 +144,7 @@ func TestMemdLookupHangingSocketRespectsBudget(t *testing.T) {
 func TestMemdLookupMissingSocketIsFast(t *testing.T) {
 	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
 	start := time.Now()
-	got := memdLookup("/x/y.go", "p")
+	got := memdLookup("/x/y.go", "p", "")
 	el := time.Since(start)
 	t.Logf("missing socket lookup took %v", el)
 	if got != "" || el > 20*time.Millisecond {
@@ -286,7 +286,7 @@ func TestMemdLookupRealClient(t *testing.T) {
 	fakeMemd(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte("path=" + r.URL.Query().Get("path") + " project=" + r.URL.Query().Get("project")))
 	})
-	if got := memdLookup("/a b/c.go", "my/proj"); got != "path=/a b/c.go project=my/proj" {
+	if got := memdLookup("/a b/c.go", "my/proj", ""); got != "path=/a b/c.go project=my/proj" {
 		t.Fatalf("%q", got)
 	}
 }
