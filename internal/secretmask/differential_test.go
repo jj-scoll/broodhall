@@ -118,7 +118,7 @@ func TestMaskEscapedJSON(t *testing.T) {
 			}
 		}
 	}
-	for _, s := range []string{`{\"key\": \"\"}`, `{\"sort\": \"name\"}`, `{\"Authorization\": \"Bearer ${TOKEN}\"}`, `run \"--verbose\", \"` + v + `\"`} {
+	for _, s := range []string{"grep '\\\"token\\\": \\\"\nthe next line", `{\"key\": \"\"}`, `{\"sort\": \"name\"}`, `{\"Authorization\": \"Bearer ${TOKEN}\"}`, `run \"--verbose\", \"` + v + `\"`} {
 		if got := m.MaskNarrow(s); got != s {
 			t.Errorf("changed %q to %q", s, got)
 		}

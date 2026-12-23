@@ -325,7 +325,7 @@ func (x Masker) maskEscaped(s string) string {
 		}
 		// The value ends at the first quote escaped as deeply as the one that opened it; a
 		// quote inside the value is escaped more deeply. With none, it is the rest of the line.
-		depth, end := m[3]-m[2], len(s)
+		depth, end := m[3]-m[2], from
 		for i, n := from, 0; i < len(s) && s[i] != '\n'; i++ {
 			if s[i] == '"' && n == depth {
 				end = i - depth
