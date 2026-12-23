@@ -1,7 +1,0 @@
-- memory: captured prompts, replies and tool calls are masked with the same rules as guardrails, including the gitleaks rules and passwords in URLs. Rows stored by earlier versions are not masked again. (#95)
-- memory: `capture_exclude_dirs` now keeps its promise: nothing from a session that runs in a listed directory is stored or sent to the model (prompts, replies, tool calls, usage, summaries, handoffs, imports). Before, it dropped only tool input and output. If you list directories there, you no longer get prompts or summaries for them; move them to the new `capture_names_only_dirs` to keep the old behaviour. (#95)
-- memory: `work_state_write` masks a value by its key (`{"password": "..."}` was stored as written) and masks secrets in key and list names. (#95)
-- guardrails, memory: the credential in an `Authorization` or `X-Api-Key` header and the value of a flag such as `--api-key` in a JSON `args` array are masked, as in an MCP server entry. `--api-version=2` and `--token-limit=4000` are no longer masked when the value is a plain number. (#95)
-- guardrails, memory: also masked are `--token value`, `Cookie` values and `..._PAT` / `..._BOT` variables. Where a line is JSON, a secret in a URL query, a field or a `--flag=value` no longer takes the rest of the line with it. (#95)
-- memory: listing a directory also drops the tool calls and summaries already queued for it. (#95)
-- guardrails, memory: values of the one-word keys `APIKEY`, `ACCESSKEY` and `SECRETKEY` are masked, and a header value holding an escaped quote is masked whole. (#95)
