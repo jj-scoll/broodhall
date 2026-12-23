@@ -1,0 +1,1 @@
+- guardrails: the shell command a skill runs as it loads (Claude Code 2.1.332 and later), the url of a Monitor WebSocket watch, and the Artifact, SendUserFile and RemoteTrigger tools now go through the guards. (#102)

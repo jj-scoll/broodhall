@@ -66,6 +66,7 @@ func TestContract(t *testing.T) {
 	t.Run("plugins validate", pluginsValidate)
 	t.Run("plugins load", pluginsLoad)
 	t.Run("guards", guards)
+	t.Run("shells beside Bash", shellsBesideBash)
 	t.Run("ask under bypassPermissions", askUnderBypass)
 	t.Run("ask with updatedInput", askRewrites)
 	t.Run("mid-session settings change", settingsChange)
@@ -80,6 +81,8 @@ func pluginsValidate(t *testing.T) {
 		switch {
 		case errors.Is(err, context.DeadlineExceeded):
 			t.Fatalf("HARNESS: claude plugin validate %s: %v", dir, err)
+		case err != nil && dir == "plugins/guardrails" && !hasSkillEvent(t) && onlySkillEventWarning(out.String()):
+			t.Logf("expected on this version: %s", skillEventWarning)
 		case err != nil:
 			t.Errorf("CONTRACT: claude plugin validate --strict %s: %v\n%s", dir, err, out.String())
 		}

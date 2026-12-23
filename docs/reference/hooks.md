@@ -13,15 +13,21 @@ the third column. A dash means the field is absent from the entry.
 | `Stop` | — | `gate` | — |
 | `Stop` | — | `autoclear` | — |
 | `Stop` | — | `receipt` | — |
-| `PreToolUse` | <code>Bash&#124;Edit&#124;Write&#124;MultiEdit&#124;NotebookEdit&#124;WebFetch&#124;WebSearch&#124;mcp__.*</code> | `pre-tool-use` | `block` |
+| `PreSkillShellCommand` | `Bash` | `pre-tool-use` | `block` |
+| `PreToolUse` | <code>Bash&#124;Monitor&#124;Edit&#124;Write&#124;MultiEdit&#124;NotebookEdit&#124;WebFetch&#124;WebSearch&#124;Artifact&#124;SendUserFile&#124;RemoteTrigger&#124;mcp__.*</code> | `pre-tool-use` | `block` |
 | `PreToolUse` | `Read` | `read-dedup` | `block` |
 | `PreToolUse` | `Read` | `large-read-guard` | `block` |
 | `PostToolUse` | `Bash` | `retry-breaker` | — |
 | `PostToolUse` | <code>Write&#124;Edit&#124;MultiEdit&#124;NotebookEdit</code> | `record-edit` | — |
-| `PostToolUse` | <code>Bash&#124;Edit&#124;Write&#124;MultiEdit&#124;NotebookEdit&#124;WebFetch&#124;WebSearch&#124;mcp__.*</code> | `ask-outcome` | — |
+| `PostToolUse` | <code>Bash&#124;Monitor&#124;Edit&#124;Write&#124;MultiEdit&#124;NotebookEdit&#124;WebFetch&#124;WebSearch&#124;Artifact&#124;SendUserFile&#124;RemoteTrigger&#124;mcp__.*</code> | `ask-outcome` | — |
 | `PostToolUseFailure` | `Bash` | `retry-breaker` | — |
-| `PostToolUseFailure` | <code>Bash&#124;Edit&#124;Write&#124;MultiEdit&#124;NotebookEdit&#124;WebFetch&#124;WebSearch&#124;mcp__.*</code> | `ask-outcome` | — |
+| `PostToolUseFailure` | <code>Bash&#124;Monitor&#124;Edit&#124;Write&#124;MultiEdit&#124;NotebookEdit&#124;WebFetch&#124;WebSearch&#124;Artifact&#124;SendUserFile&#124;RemoteTrigger&#124;mcp__.*</code> | `ask-outcome` | — |
 | `PreCompact` | — | `compact-guard` | — |
+
+A `Monitor` command gets the same rules and masks as a `Bash` command, and a `Monitor`
+WebSocket url gets the egress scan. `PreSkillShellCommand` is the shell command a skill runs as
+it loads (Claude Code 2.1.332 and later). Claude Code cannot prompt for one or change it, so a
+command that would ask is refused, and so is one that would need a mask.
 
 The entries with `onFailure: block` fail closed when the binary crashes or hangs. Those same
 subcommands (`pre-tool-use`, `read-dedup`, `large-read-guard`, `config-gate`) also fail closed
