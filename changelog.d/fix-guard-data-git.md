@@ -1,7 +1,0 @@
-- guardrails: `rg` or `grep -r` of named files or of a pipe, and plain `rg` in a tree whose only secret files are hidden, are no longer rewritten through the secret mask. (#98)
-- guardrails: an upload of more than 4 MiB in one call asks, and so does a file too large to scan. (#98)
-- guardrails: every MCP tool call is scanned for secrets, whatever the tool is called; email and phone asks stay with write tools. (#98)
-- guardrails: `~/.claude.json` and a `.mcp.json` that holds a credential are protected secret files, and `git show REV:path` of a protected file asks. (#98)
-- guardrails: asks on `git checkout -f`, `git switch --discard-changes`, `git push --mirror`, whole-tree `checkout`/`restore` under other spellings, and `git worktree remove --force` unless the worktree is proven to have nothing to lose. (#98)
-- guardrails: asks before writes into `/etc/` or onto disks by `tee`, `cp`, `mv`, `install`, `sed -i`, `mkfs` and `wipefs -a`. (#98)
-- guardrails: a session link in `gh pr merge` is blocked, and file or unit names such as `logo@2x.png` no longer ask as email addresses. (#98)

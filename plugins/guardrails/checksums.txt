@@ -1,7 +1,0 @@
-# version 1.12.13
-# sha256 of this version's release archives. The release writes this file
-# (.github/scripts/pin-checksums.sh) and scripts/run.sh checks its download against it.
-e263bd5ea7a75090cde617aa4122d3ebb1136231f4bd7fcde1e1997d37f204a9  guardrails_darwin_amd64.tar.gz
-d6fc4f471ea4a0c13176e306801f93864dec5be0d63e2c6880cae0b88434af73  guardrails_darwin_arm64.tar.gz
-34d2c1bfd014eec83fc87b53952c8d43d8d257cd440249decee3e17fd54c1ae8  guardrails_linux_amd64.tar.gz
-22baa67e473c777ff555685bc4cdd565e8691a7a964a65d7351f74830f8191f4  guardrails_linux_arm64.tar.gz
