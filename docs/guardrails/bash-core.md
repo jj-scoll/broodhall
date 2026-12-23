@@ -129,6 +129,11 @@ message never quotes the input. This has no switch: neither `disabled_guards`, `
 [`fail_open`](options.md#fail_open) lets the call through. See
 [Troubleshooting](../guide/troubleshooting.md#every-tool-call-is-blocked).
 
+The `Read` hook that blocks protected secret files (`large-read-guard`) does the same for an
+unreadable tool name, `tool_input` or file path. An odd `offset` or `limit` affects only its
+size advice. [Config gate](config-gate.md) blocks a settings change when it cannot read the
+hook input.
+
 ## Turning it off
 
 You cannot. `disabled_guards` accepts `pii`, `raw-client-data`, `session-url`, `egress`, `git` and

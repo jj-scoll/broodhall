@@ -251,7 +251,7 @@ func readHookInput(data []byte) (in hookInput, ok bool) {
 		}
 		in.WSURL, ok = jsonString(ws, "url")
 		return in, ok
-	case "Edit", "Write", "MultiEdit":
+	case "Read", "Edit", "Write", "MultiEdit":
 		return in, need("file_path")
 	case "NotebookEdit":
 		return in, need("notebook_path")

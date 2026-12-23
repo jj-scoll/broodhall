@@ -38,6 +38,7 @@ package main
 // the weakened file. The settings-file ask in pre-tool-use is the lock; this is the tripwire.
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -72,8 +73,10 @@ func configGateRun(data []byte, stateDir string, stderr io.Writer) int {
 		FilePath string `json:"file_path"`
 		Cwd      string `json:"cwd"`
 	}
-	if err := json.Unmarshal(data, &in); err != nil {
-		fmt.Fprintln(stderr, "config-gate: bad hook input:", err)
+	// null unmarshals without an error. The error is not printed: it can quote the input.
+	if json.Unmarshal(data, &in) != nil || string(bytes.TrimSpace(data)) == "null" {
+		fmt.Fprintln(stderr, "config-gate: BLOCKED: could not read the hook input, so this settings change was not checked. "+
+			"Update the plugin (claude plugin update guardrails@broodhall) and start a new session.")
 		return 2
 	}
 	if in.Event == "SessionStart" {

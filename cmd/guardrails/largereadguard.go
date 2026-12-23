@@ -56,20 +56,21 @@ func headLines(path string) (headBytes, lines int64, err error) {
 	return headBytes, lines, nil
 }
 
+// largeReadGuard also blocks the Read of a protected secret file, so like pre-tool-use it
+// refuses input it cannot read.
 func largeReadGuard(args []string) int {
-	var in struct {
-		SessionID string `json:"session_id"`
-		ToolName  string `json:"tool_name"`
-		ToolInput struct {
-			FilePath string          `json:"file_path"`
-			Limit    json.RawMessage `json:"limit"`
-		} `json:"tool_input"`
-	}
 	data, err := io.ReadAll(os.Stdin)
-	if err != nil || json.Unmarshal(data, &in) != nil || in.ToolName != "Read" {
+	if err != nil {
+		return blockUnreadable("", os.Stderr)
+	}
+	in, ok := readHookInput(data)
+	if !ok {
+		return blockUnreadable(in.SessionID, os.Stderr)
+	}
+	if in.ToolName != "Read" {
 		return 0
 	}
-	file := in.ToolInput.FilePath
+	file, _ := in.Args["file_path"].(string)
 	home, _ := os.UserHomeDir()
 	cwd, _ := os.Getwd()
 	if d, ok := secretFileToolDecision("Read", map[string]any{"file_path": file}, cwd, home, os.Getenv("XDG_CONFIG_HOME")); ok {
@@ -80,7 +81,13 @@ func largeReadGuard(args []string) int {
 	if file == "" || !isFile(file) {
 		return 0
 	}
-	if jqRaw(in.ToolInput.Limit, "") != "" {
+	var size struct {
+		ToolInput struct {
+			Limit json.RawMessage `json:"limit"`
+		} `json:"tool_input"`
+	}
+	json.Unmarshal(data, &size) // an odd value elsewhere does not stop limit being read
+	if jqRaw(size.ToolInput.Limit, "") != "" {
 		return 0 // targeted read — already doing the right thing
 	}
 

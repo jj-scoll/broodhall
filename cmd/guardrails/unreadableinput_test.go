@@ -252,3 +252,96 @@ func hookJSONText(top map[string]string) string {
 	}
 	return hookJSON(f)
 }
+
+// The Read hook's secret-file block is a guard too: input it cannot read is blocked.
+func TestLargeReadGuardUnreadableInputBlocks(t *testing.T) {
+	read := func(input string) string {
+		return hookJSON(map[string]string{"tool_name": `"Read"`, "tool_input": input})
+	}
+	cases := map[string]string{
+		"empty": "", "not json": "not json " + inputMarker, "truncated": `{"tool_name":"Read","tool_input":{"file_path":"` + inputMarker,
+		"top null": `null`, "top array": `["` + inputMarker + `"]`, "tool_name void": hookJSON(map[string]string{"tool_name": `""`, "tool_input": `{}`}),
+	}
+	for _, w := range wrongTypes {
+		cases["tool_name "+w.name] = hookJSON(map[string]string{"tool_name": w.json, "tool_input": `{"file_path":"/work/a.go"}`})
+		cases["file_path "+w.name] = read(rawObject(map[string]string{"file_path": w.json}))
+		if w.name != "object" {
+			cases["tool_input "+w.name] = read(w.json)
+		}
+	}
+	for name, data := range cases {
+		t.Run(name, func(t *testing.T) {
+			state := guardHome(t)
+			code, out, errOut := runHook(t, largeReadGuard, data)
+			checkUnreadableBlock(t, state, code, out, errOut)
+		})
+	}
+}
+
+func TestLargeReadGuardOddUnneededFields(t *testing.T) {
+	dir := t.TempDir()
+	file := func(name, body string) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return `"` + p + `"`
+	}
+	secret := file(".env", "A=b\n")
+	big := file("big.go", strings.Repeat("// "+strings.Repeat("x", 100)+"\n", 2000))
+	small := file("small.go", "package a\n")
+	tops := []string{"", "hook_event_name", "session_id", "tool_use_id", "cwd", "agent_id", "agentId", "new_field"}
+	odd := []string{`null`, `7`, `["x"]`, `{"v":1}`, `true`}
+	for _, k := range append(tops, "offset", "limit", "pages") {
+		for _, v := range odd {
+			t.Run(k+" "+v, func(t *testing.T) {
+				guardHome(t)
+				run := func(path string) (int, string, string) {
+					input := map[string]string{"file_path": path}
+					top := map[string]string{"tool_name": `"Read"`}
+					switch k {
+					case "offset", "limit", "pages":
+						input[k] = v
+					case "":
+					default:
+						top[k] = v
+					}
+					top["tool_input"] = rawObject(input)
+					return runHook(t, largeReadGuard, hookJSON(top))
+				}
+				if code, _, errOut := run(secret); code != 2 || !strings.Contains(errOut, "protected secret file") {
+					t.Errorf("secret file: exit %d %q", code, errOut)
+				}
+				if code, out, errOut := run(small); code != 0 || out != "" || errOut != "" {
+					t.Errorf("small file: exit %d %q", code, errOut)
+				}
+				// The size block is a "deny" reply. A limit of any shape counts as a targeted read.
+				want := k != "limit" || v == `null`
+				if code, out, errOut := run(big); code != 0 || strings.Contains(out, `"deny"`) != want {
+					t.Errorf("big file: exit %d, denied want %t: %q %q", code, want, out, errOut)
+				}
+			})
+		}
+	}
+}
+
+func TestConfigGateUnreadableInput(t *testing.T) {
+	for name, data := range map[string]string{
+		"null": `null`, "spaced null": " null\n", "empty": "", "not json": inputMarker,
+		"odd type": `{"session_id":["` + inputMarker + `"]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			var errb bytes.Buffer
+			code := configGateRun([]byte(data), t.TempDir(), &errb)
+			if code != 2 || !strings.Contains(errb.String(), "could not read the hook input") {
+				t.Errorf("exit %d %q", code, errb.String())
+			}
+			// A Go JSON error can quote a character of the input.
+			for _, bad := range []string{inputMarker, "invalid character", "json:"} {
+				if strings.Contains(errb.String(), bad) {
+					t.Errorf("message quotes %q: %q", bad, errb.String())
+				}
+			}
+		})
+	}
+}
