@@ -1,2 +1,0 @@
-- guardrails, memory: a quoted secret inside a `printf '...'` or `curl -d '...'` argument, behind an escaped single quote, or given to an environment variable in source code (`os.environ["DB_PASSWORD"] = "..."`, `setenv(...)`, `getenv` with a default) is now masked. (#103)
-- guardrails, memory: masking text that holds thousands of different secrets is much faster; 1 MB with 36,000 of them went from 25 s to 1.5 s. (#103)

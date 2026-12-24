@@ -5,6 +5,18 @@ guardrails, memory and context-guard share one version; see
 [jj-scoll/rtk](https://github.com/jj-scoll/rtk). Each release's full notes are on
 [GitHub Releases](https://github.com/jj-scoll/broodhall/releases).
 
+## 1.12.16
+
+- memory: `search`, `timeline`, `get_observations`, `get_tool_uses`, the work-state tools, the `smart_` tools and the session start context now have broodhall's own output format: plain lines, types written as words instead of icons, 24-hour times and ISO dates. Tool names, arguments, IDs and stored data are unchanged. (#104)
+- memory: `get_tool_uses` now says how much it cut or left out of a long, deep or wide input or output. (#104)
+- memory: tool descriptions are rewritten, and now state the real `timeline` depth (10 on each side) and that `search` skips prompts unless asked. (#104)
+- memory: `remask` (run through the plugin's `run.sh`) masks what is already stored again with today's masker, because records stored by older releases can still hold readable secrets. It first shows how many rows would change; `--yes` rewrites the database and keeps the old one, with the old text, in `backups/` until you delete it.
+- guardrails, memory: text written right against a quoted secret, as in `password='abc'def`, is now masked with it.
+- guardrails, memory: a quoted secret inside a `printf '...'` or `curl -d '...'` argument, behind an escaped single quote, or given to an environment variable in source code (`os.environ["DB_PASSWORD"] = "..."`, `setenv(...)`, `getenv` with a default) is now masked. (#103)
+- guardrails, memory: masking text that holds thousands of different secrets is much faster; 1 MB with 36,000 of them went from 25 s to 1.5 s. (#103)
+- memory: `forget` refuses a `memory.duckdb` that is a symlink. It used to replace the link, say that the text was removed, and leave it in the file the link pointed to.
+- memory: when `forget` has replaced the database but the disk does not confirm it, it now still cleans the captured files, and no longer says that the database is unchanged.
+
 ## 1.12.15
 
 - guardrails: the shell command a skill runs as it loads (Claude Code 2.1.332 and later), the url of a Monitor WebSocket watch, and the Artifact, SendUserFile and RemoteTrigger tools now go through the guards. (#102)

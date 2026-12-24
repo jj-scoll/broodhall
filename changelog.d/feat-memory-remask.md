@@ -1,2 +1,0 @@
-- memory: `remask` (run through the plugin's `run.sh`) masks what is already stored again with today's masker, because records stored by older releases can still hold readable secrets. It first shows how many rows would change; `--yes` rewrites the database and keeps the old one, with the old text, in `backups/` until you delete it.
-- guardrails, memory: text written right against a quoted secret, as in `password='abc'def`, is now masked with it.

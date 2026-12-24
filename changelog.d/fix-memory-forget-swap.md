@@ -1,2 +1,0 @@
-- memory: `forget` refuses a `memory.duckdb` that is a symlink. It used to replace the link, say that the text was removed, and leave it in the file the link pointed to.
-- memory: when `forget` has replaced the database but the disk does not confirm it, it now still cleans the captured files, and no longer says that the database is unchanged.
