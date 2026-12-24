@@ -136,3 +136,21 @@ func TestRawClientDataAsksOnlyOnTheSecondTry(t *testing.T) {
 		t.Errorf("no state: got %s", got)
 	}
 }
+
+// Making a repository public cannot be fully undone, so it asks whatever else the command does.
+func TestPublicRepoAsks(t *testing.T) {
+	env := &guardEnv{Cwd: t.TempDir(), Off: map[string]bool{"egress": true, "git": true}, Observe: true}
+	for _, c := range []struct{ cmd, want string }{
+		{"gh repo edit me/x --visibility public --accept-visibility-change-consequences", "ask:gh-public"},
+		{"gh repo edit --visibility=public", "ask:gh-public"},
+		{"GH_TOKEN=x timeout 9 gh repo edit me/x --visibility PUBLIC", "ask:gh-public"},
+		{"echo '{}' | gh api -X PUT repos/me/x/topics --input - && gh repo edit me/x --visibility public", "ask:gh-public"},
+		{"gh repo edit me/x --visibility private", "allow"},
+		{"gh repo edit me/x --description 'now public'", "allow"},
+		{"gh repo view me/x --json visibility", "allow"},
+	} {
+		if got := decide(env, c.cmd).Kind(); got != c.want {
+			t.Errorf("%q: got %s, want %s", c.cmd, got, c.want)
+		}
+	}
+}

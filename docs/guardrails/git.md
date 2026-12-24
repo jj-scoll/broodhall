@@ -145,3 +145,8 @@ The two halves differ.
 - The force-push block cannot be turned off.
 
 See [Options](options.md).
+
+## Making a repository public
+
+`gh repo edit --visibility public` always asks, since anyone can copy the repository before it is
+made private again. No option turns this off. The same change through `gh api` is not checked.

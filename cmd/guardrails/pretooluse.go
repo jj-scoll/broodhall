@@ -106,6 +106,10 @@ func decide(env *guardEnv, cmd string) decision {
 	if d := opaqueShell(cmd); d.Ask {
 		return d
 	}
+	// A repository made public can be copied before it is made private again: the user confirms.
+	if d := publicRepoRule(cmd); d.Ask {
+		return d
+	}
 	// Python reading raw client data prints it unmasked: Claude is sent to duckdb, then the user confirms.
 	if d := rawClientDataRule(cmd); d.Ask && !env.Off["raw-client-data"] && !env.observed(d) {
 		return rawClientDataOnce(env, cmd, d)
