@@ -30,7 +30,7 @@ The six family names, and what each one controls:
 | `git` | The asks before `git reset --hard`, `checkout .`, `restore .`, `clean -f`, `branch -D`, `stash` and `push --delete`, and before a git command that skips hooks or signing. See [Git](git.md). |
 | `egress` | The asks when a command sends a secret, an outside email address or a phone number. See [Egress](egress.md). |
 | `pii` | The SQL-output mask, the block on duckdb dot-commands and the block on edits to the PII rules file. See [PII](pii.md). |
-| `raw-client-data` | The ask before Python reads a local parquet file or a configured client-data S3 bucket. See [PII](pii.md#raw-client-data-ask). |
+| `raw-client-data` | The block, then ask, before Python reads a local parquet file or a configured client-data S3 bucket. See [PII](pii.md#raw-client-data-block-then-ask). |
 | `session-url` | The block on a commit, push or PR that carries a session link. See [Session URLs](session-urls.md). |
 | `sweep` | The ask before a sweeping git command (`git add -A`, `commit -a`, `stash`, `checkout .`, `restore .`, `reset --hard`, `clean -f`) takes in a change another live session made. See [Shared checkout](shared-tree.md). |
 
@@ -161,7 +161,7 @@ call's input still blocks it; see [Input the guard cannot read](bash-core.md#inp
 | Description | Comma-separated S3 bucket names that hold raw client data; * matches any run of characters, for example *-clientdata. The raw-client-data guard asks before Python reads s3://<bucket>/... Empty means no buckets. |
 
 Outside the plugin the same list is read from `GUARDRAILS_CLIENT_BUCKETS`. See
-[PII](pii.md#raw-client-data-ask).
+[PII](pii.md#raw-client-data-block-then-ask).
 
 ## `masked_copy_dirs`
 
@@ -172,7 +172,7 @@ Outside the plugin the same list is read from `GUARDRAILS_CLIENT_BUCKETS`. See
 | Description | Comma-separated directories that hold masked copies of client data, for example ~/.cache/masked/. The raw-client-data guard does not ask about parquet paths under them. Empty means no exemption. |
 
 Outside the plugin the same list is read from `GUARDRAILS_MASKED_DIRS`. See
-[PII](pii.md#raw-client-data-ask).
+[PII](pii.md#raw-client-data-block-then-ask).
 
 ## `handoff_tokens`
 
