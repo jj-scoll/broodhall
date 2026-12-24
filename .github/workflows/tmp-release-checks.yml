@@ -1,0 +1,14 @@
+# Temporary, removed before this pull request merges: calls ci.yml the way autorelease does.
+name: tmp-release-checks
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    uses: ./.github/workflows/ci.yml
+    with:
+      ref: ${{ github.event.pull_request.head.sha }}
