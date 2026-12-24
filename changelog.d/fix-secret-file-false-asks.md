@@ -1,0 +1,3 @@
+- guardrails: `rtk ls`, `rtk grep`, `rtk proxy cat` or `timeout 5 stat` on a secret file no longer ask when the same command without `rtk` or `timeout` would not. They run, masked where they print the file. (#111)
+- guardrails: `git grep`, also as `git -C DIR grep`, with `'*.tfvars'` or another protected name among its paths is masked instead of asking. (#111)
+- guardrails: a secret captured from a file with `rtk proxy cat` and then printed now asks, as it does without `rtk`. (#111)

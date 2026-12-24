@@ -150,6 +150,11 @@ The block runs in the plugin's Read hook (`large-read-guard`), not in `pre-tool-
 
 ## What passes
 
+- The same commands typed behind `rtk`, `rtk proxy`, `rtk bypass` or `timeout N`: the guard judges
+  the command that runs. `rtk grep KEY FILE` on a protected file is masked and runs as plain
+  `grep`. rtk's own `read`, `test`, `err`, `summary` and `run` still ask.
+- `git grep`, also as `git -C DIR grep`, with a protected name such as `'*.tfvars'` among its
+  paths: it runs, masked.
 - `ssh`, `scp` and `sftp` given a key to log in with: `-i ~/.ssh/id_ed25519` or
   `-o IdentityFile=...`. Copying the key, or naming it in the remote command, still asks.
 - A secret-shaped value in the text of `cat > FILE <<'EOF'`, which does what the Write tool does.
