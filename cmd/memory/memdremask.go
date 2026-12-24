@@ -12,6 +12,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -481,8 +482,8 @@ func fillNewFile(ctx context.Context, conn *sql.Conn, path string, names []strin
 
 // applyRemask rewrites dir's database with its text masked again. db is that database, open
 // (its lock keeps every other process out until the swap is done). It returns what changed
-// and the name the old file is kept under, "" when nothing changed. An error with that name
-// means that the new file is in place, but the rename may not outlive a power cut.
+// and the name the old file is kept under, "" when nothing changed; both also come with
+// errSwapNotSynced.
 func applyRemask(ctx context.Context, db *sql.DB, dir string) (p *remaskPlan, kept string, err error) {
 	live := filepath.Join(dir, "memory.duckdb")
 	fi, err := os.Stat(live)
@@ -597,7 +598,7 @@ func applyRemask(ctx context.Context, db *sql.DB, dir string) (p *remaskPlan, ke
 		err = swapDatabase(dir, next)
 	}
 	if err != nil {
-		if now, serr := os.Stat(live); serr == nil && !os.SameFile(fi, now) {
+		if errors.Is(err, errSwapNotSynced) {
 			return p, kept, err
 		}
 		removeSelfLinks(dir)

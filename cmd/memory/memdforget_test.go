@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -239,6 +240,50 @@ func TestMemdForgetFailureLeavesOriginal(t *testing.T) {
 				t.Errorf("temporary copy left: %v", err)
 			}
 		})
+	}
+}
+
+// The swap would replace a symlink and leave the text in the file it points to.
+func TestMemdForgetRefusesASymlinkedDatabase(t *testing.T) {
+	dir := seedForget(t)
+	live, target := filepath.Join(dir, "memory.duckdb"), filepath.Join(t.TempDir(), "real.duckdb")
+	if err := errors.Join(os.Rename(live, target), os.Symlink(target, live)); err != nil {
+		t.Fatal(err)
+	}
+	code, out := runForget(t, "--match", secretWord, "--yes")
+	if code == 0 || !strings.Contains(out, "is a symlink") {
+		t.Errorf("forget %d:\n%s", code, out)
+	}
+	if got, err := os.Readlink(live); err != nil || got != target {
+		t.Errorf("link replaced: %q %v", got, err)
+	}
+}
+
+// Once the new file has its name the text is out of the database, even if the rename could not
+// be synced: the files are cleaned as well, and the run does not say that nothing changed.
+func TestMemdForgetFinishesASwapThatDidNotSync(t *testing.T) {
+	dir := seedForget(t)
+	rejected := filepath.Join(dir, "compactions", "rejected")
+	if err := errors.Join(os.MkdirAll(rejected, 0o700), os.WriteFile(filepath.Join(rejected, "a.json"), []byte("x "+secretWord), 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	old := memdForgetStep
+	memdForgetStep = func(s string) error {
+		if s == "sync" {
+			return errors.New("boom at sync")
+		}
+		return nil
+	}
+	t.Cleanup(func() { memdForgetStep = old })
+	code, out := runForget(t, "--match", secretWord, "--yes")
+	if code == 0 || !strings.Contains(out, "boom at sync") || strings.Contains(out, "unchanged") {
+		t.Errorf("forget %d:\n%s", code, out)
+	}
+	if got := forgetCount(t, dir, `SELECT count(*) FROM observations`); got == 4 {
+		t.Fatal("test is blind: the database was not replaced")
+	}
+	if hits := fileHas(t, dir, secretWord); len(hits) != 0 {
+		t.Errorf("still in %v", hits)
 	}
 }
 
