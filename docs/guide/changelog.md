@@ -5,6 +5,12 @@ guardrails, memory and context-guard share one version; see
 [jj-scoll/rtk](https://github.com/jj-scoll/rtk). Each release's full notes are on
 [GitHub Releases](https://github.com/jj-scoll/broodhall/releases).
 
+## 1.12.18
+
+- guardrails: `rtk ls`, `rtk grep`, `rtk proxy cat` or `timeout 5 stat` on a secret file no longer ask when the same command without `rtk` or `timeout` would not. They run, masked where they print the file. (#111)
+- guardrails: `git grep`, also as `git -C DIR grep`, with `'*.tfvars'` or another protected name among its paths is masked instead of asking. (#111)
+- guardrails: a secret captured from a file with `rtk proxy cat` and then printed now asks, as it does without `rtk`. (#111)
+
 ## 1.12.17
 
 - guardrails: Python reading a local parquet file no longer prompts you straight away. Claude is sent to the duckdb CLI, whose output is masked, and you are asked only if it tries the same file from Python again. (#109)
