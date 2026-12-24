@@ -431,6 +431,7 @@ type secretScan struct {
 	// under: they run under `redact --secrets --by-file`, which masks the lines that name a
 	// protected file by its name (.env, *.tfvars, ...).
 	byFile []int
+	from   map[int]int // where the rtk before a wrapped reader starts: the mask replaces it
 	ask    string
 }
 
@@ -522,8 +523,18 @@ func (g *secretGuard) scan(cmd string) secretScan {
 			return true
 		}
 		ce, _ := st.Cmd.(*syntax.CallExpr)
-		if len(tainted) > 0 && ce != nil && len(ce.Args) > 0 && displayCmds[path.Base(wordText(ce.Args[0]))] {
-			shows := slices.ContainsFunc(ce.Args[1:], func(a *syntax.Word) bool { return usesVar(a, tainted) })
+		var words []string
+		var args []*syntax.Word // words and args start at the command that runs
+		skip := 0
+		if ce != nil && len(ce.Args) > 0 {
+			for _, a := range ce.Args {
+				words = append(words, wordText(a))
+			}
+			skip = runnerWords(words)
+			words, args = words[skip:], ce.Args[skip:]
+		}
+		if len(tainted) > 0 && len(args) > 0 && displayCmds[path.Base(words[0])] {
+			shows := slices.ContainsFunc(args[1:], func(a *syntax.Word) bool { return usesVar(a, tainted) })
 			for _, r := range st.Redirs {
 				shows = shows || r.Hdoc != nil && usesVar(r.Hdoc, tainted) || r.Op == syntax.WordHdoc && usesVar(r.Word, tainted)
 			}
@@ -531,15 +542,11 @@ func (g *secretGuard) scan(cmd string) secretScan {
 				askOnce("capture")
 			}
 		}
-		if ce == nil || len(ce.Args) == 0 {
+		if len(args) == 0 {
 			if in || out {
 				askOnce("redirect")
 			}
 			return true
-		}
-		words := make([]string, len(ce.Args))
-		for i, a := range ce.Args {
-			words[i] = wordText(a)
 		}
 		name := path.Base(words[0])
 		if name == "tee" {
@@ -551,7 +558,7 @@ func (g *secretGuard) scan(cmd string) secretScan {
 		keys := identityArgs(words)
 		for i, w := range words[1:] {
 			if keys[i+1] {
-				cover(ce.Args[i+1])
+				cover(args[i+1])
 				continue
 			}
 			if path.Base(w) == mcpConfigName {
@@ -572,14 +579,14 @@ func (g *secretGuard) scan(cmd string) secretScan {
 		}
 		// git grep searches the tracked tree: recursive without a flag.
 		reader, rargs := name, words[1:]
-		if name == "git" && len(words) > 1 && words[1] == "grep" {
-			reader, rargs = "grep", words[2:]
+		if i := gitGrepAt(words); i > 0 {
+			reader, rargs = "grep", words[i+1:]
 		}
 		gitGrep := reader != name
 		recursive := gitGrep || name == "rg" || name == "grep" && slices.ContainsFunc(words[1:], func(a string) bool {
 			return a == "--recursive" || a == "--dereference-recursive" || strings.ContainsAny(shortLetters("grep", a), "rR")
 		})
-		known := !g.opaque && !g.lost && !input.unknown && g.knownCall(reader, ce.Args[1:])
+		known := !g.opaque && !g.lost && !input.unknown && g.knownCall(reader, args[1:])
 		if recursive && !gitGrep && known && g.searchConfined(name, words[1:], g.ownStdin(input)) {
 			recursive = false
 		}
@@ -600,14 +607,21 @@ func (g *secretGuard) scan(cmd string) secretScan {
 		case secretMeta[name], (name == "grep" || name == "rg") && printsNoLines(name, words[1:]):
 			cover(st)
 		case file || in || under && recursive:
-			if secretReaders[name] && readerOK(name, words[1:]) {
-				s.wrap = append(s.wrap, int(ce.Args[0].Pos().Offset()))
+			if secretReaders[reader] && readerOK(reader, rargs) && !(gitGrep && opensPager(rargs)) {
+				at := int(args[0].Pos().Offset())
+				s.wrap = append(s.wrap, at)
+				if skip == 1 { // rtk cannot run the mask, so the plain command does
+					if s.from == nil {
+						s.from = map[int]int{}
+					}
+					s.from[at] = int(ce.Args[0].Pos().Offset())
+				}
 				cover(st)
 			} else {
 				askOnce(name)
 			}
-		case recursive && (reader == "grep" || reader == "rg") && readerOK(reader, rargs) && namesFiles(reader, rargs) && g.searchHoldsNamed(reader, rargs, gitGrep, known):
-			s.byFile = append(s.byFile, int(ce.Args[0].Pos().Offset()))
+		case recursive && skip == 0 && (!gitGrep || words[1] == "grep") && (reader == "grep" || reader == "rg") && readerOK(reader, rargs) && namesFiles(reader, rargs) && g.searchHoldsNamed(reader, rargs, gitGrep, known):
+			s.byFile = append(s.byFile, int(args[0].Pos().Offset()))
 			cover(st)
 		case under && name == "find" && slices.ContainsFunc(words[1:], findRunsRE.MatchString):
 			askOnce(name)
@@ -618,6 +632,58 @@ func (g *secretGuard) scan(cmd string) secretScan {
 		s.ask = "text"
 	}
 	return s
+}
+
+// rtkSame are the commands `rtk NAME` runs as NAME itself. Others are rtk's own (read, json) or
+// run a further command (test, err, summary, run), so they are judged as rtk.
+var rtkSame = map[string]bool{"ls": true, "wc": true, "grep": true, "rg": true, "find": true, "git": true, "stat": true, "du": true,
+	"cat": true, "head": true, "tail": true, "sed": true, "jq": true}
+
+var timeoutRE = regexp.MustCompile(`^[0-9.]+[smhd]?$`)
+
+// runnerWords is how many leading words only run the rest: rtk, `rtk proxy`, `rtk bypass` and
+// `timeout N`, without options.
+func runnerWords(words []string) int {
+	n := 0
+	for {
+		w := words[n:]
+		switch {
+		case len(w) > 2 && w[0] == "rtk" && (w[1] == "proxy" || w[1] == "bypass") && !strings.HasPrefix(w[2], "-"):
+			n += 2
+		case len(w) > 1 && w[0] == "rtk" && n == 0 && rtkSame[w[1]]:
+			return 1
+		case len(w) > 2 && w[0] == "timeout" && timeoutRE.MatchString(w[1]) && !strings.HasPrefix(w[2], "-"):
+			n += 2
+		default:
+			return n
+		}
+	}
+}
+
+// gitGrepAt is the index of "grep" in a git grep call, after git's own options; 0 if it is not one.
+func gitGrepAt(words []string) int {
+	if path.Base(words[0]) != "git" {
+		return 0
+	}
+	for i := 1; i < len(words); i++ {
+		switch words[i] {
+		case "grep":
+			return i
+		case "-C":
+			i++
+		case "--no-pager":
+		default:
+			return 0
+		}
+	}
+	return 0
+}
+
+// opensPager reports whether git grep hands the matching files to a program (-O, -Oless).
+func opensPager(args []string) bool {
+	return slices.ContainsFunc(args, func(a string) bool {
+		return strings.HasPrefix(a, "--open") || strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && strings.Contains(a, "O")
+	})
 }
 
 // nameFilters only reorder, count or pick lines, so names piped into them stay names.
@@ -926,7 +992,11 @@ func secretRewrite(env *guardEnv, cmd, self string) (string, bool) {
 		if w.byFile {
 			mode = " redact --secrets --by-file -- "
 		}
-		cmd = cmd[:w.at] + qself + mode + cmd[w.at:]
+		from := w.at
+		if f, ok := s.from[w.at]; ok {
+			from = f
+		}
+		cmd = cmd[:from] + qself + mode + cmd[w.at:]
 	}
 	return cmd, true
 }

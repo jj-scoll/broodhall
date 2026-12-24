@@ -154,3 +154,48 @@ func TestPublicRepoAsks(t *testing.T) {
 		}
 	}
 }
+
+// A command typed behind rtk or timeout, and git grep, is judged as the command that runs.
+func TestSecretFileBehindRTK(t *testing.T) {
+	env := secretEnv(t)
+	const key, mask = " ~/.ssh/id_ed25519", "context:secret-file:mask"
+	for _, c := range []struct{ cmd, want string }{
+		{"rtk ls -l" + key, "allow"},
+		{"rtk wc -c" + key, "allow"},
+		{"rtk bypass timeout 60 rg -c BEGIN" + key, "allow"},
+		{"timeout 5 stat" + key, "allow"},
+		{"rtk grep -n BEGIN" + key, mask},
+		{"rtk proxy cat" + key + " | head -3", mask},
+		{"timeout 5 head -n 2" + key, mask},
+		{"git grep -n days origin/staging -- '*.tf' '*.tfvars'", mask},
+		{"git -C repo --no-pager grep -n days -- '*.tfvars' | head", mask},
+		{"rtk proxy grep -rn days src --include=*.tf --include=*.tfvars", mask},
+
+		{"rtk test cat" + key, "ask:secret-file:rtk"},
+		{"rtk err cat" + key, "ask:secret-file:rtk"},
+		{"rtk run cat" + key, "ask:secret-file:rtk"},
+		{"rtk read" + key, "ask:secret-file:rtk"},
+		{"rtk -v grep x" + key, "ask:secret-file:rtk"},
+		{"rtk proxy cp" + key + " /tmp/x", "ask:secret-file:cp"},
+		{"rtk proxy grep -o '.*'" + key, "ask:secret-file:grep"},
+		{"rtk bypass test cat" + key + " x && rtk bypass base64" + key, "ask:secret-file:base64"},
+		{"git -C repo show HEAD:.env", "ask:secret-file:git"},
+		{"git grep -o 'days.*' -- '*.tfvars'", "ask:secret-file:git"},
+		{"git grep -Ocat days -- '*.tfvars'", "ask:secret-file:git"},
+		{"K=$(rtk proxy cat" + key + "); rtk proxy echo $K", "ask:secret-file:capture"},
+	} {
+		if got := secretFileRule(env, c.cmd).Kind(); got != c.want {
+			t.Errorf("%q: got %s, want %s", c.cmd, got, c.want)
+		}
+	}
+	for _, c := range [][2]string{
+		{"rtk grep -n x" + key + " | head", "/g redact --secrets -- grep -n x" + key + " | head"},
+		{"rtk proxy cat" + key, "rtk proxy /g redact --secrets -- cat" + key},
+		{"timeout 5 head -n 2" + key, "timeout 5 /g redact --secrets -- head -n 2" + key},
+		{"git -C r grep x -- '*.tfvars'", "/g redact --secrets -- git -C r grep x -- '*.tfvars'"},
+	} {
+		if got, _ := secretRewrite(env, c[0], "/g"); got != c[1] {
+			t.Errorf("%q: rewritten to %q, want %q", c[0], got, c[1])
+		}
+	}
+}
