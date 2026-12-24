@@ -47,8 +47,8 @@ It asks when the scan finds:
 | --- | --- |
 | A secret | the text or file holds a token or key in a known shape: the guard's own patterns (GitHub, AWS, Slack, npm, Anthropic, OpenAI, Google, private keys and others) and the [gitleaks](https://github.com/gitleaks/gitleaks) default rules (about 220 more provider formats, such as GitLab, Stripe, SendGrid and PyPI tokens), except its `generic-api-key` rule |
 | An outside email address | the address is not yours (see below) |
-| A phone number | the text holds a North American style number such as `555-123-4567` |
-| A payload it cannot read | stdin fed by a pipe, a directory, a file over 4 MiB, more than 4 MiB of files and tool input in one call, a device or pipe file, or a file that does not exist yet and is not written from a heredoc, `echo` or `printf` in the same command |
+| A phone number | the text holds a North American style number such as `555-123-4567` that you have not listed as yours. Numbers in a list, as in `for n in 288 653 1225 1273`, do not count |
+| A payload it cannot read | a directory, a file over 4 MiB, more than 4 MiB of files and tool input in one call, a device or pipe file, or a path held in a variable the command does not set |
 
 ```text
 ASK: this call sends data off the machine and the command text holds an outside email address (@acme-corp.test). Confirm with the user before running it.
@@ -59,9 +59,15 @@ The reason names the address's domain, never the address. The other findings rea
 ```text
 ASK: this call sends data off the machine and the command text holds a phone number. Confirm with the user before running it.
 ASK: this call sends data off the machine and the file /home/you/proj/notes.md holds a secret (GitHub token ghp_..6789). Confirm with the user before running it.
-ASK: this call sends data off the machine and curl uploads its stdin, fed by a pipe the guard can't read. Confirm with the user before running it.
-ASK: this call sends data off the machine and uploads /home/you/proj/missing.csv, which doesn't exist yet and isn't written from text in this command, so the guard can't read it. Confirm with the user before running it.
 ASK: this call sends data off the machine and uploads the directory /home/you/proj, which the guard doesn't scan. Confirm with the user before running it.
+```
+
+A payload that does not exist yet, or that a pipe feeds to stdin, is blocked instead of asked
+about. Claude is told to write it to a file and send that file in the next call, where the guard
+reads it:
+
+```text
+BLOCKED: this uploads /home/you/proj/missing.csv, which doesn't exist yet, so the guard can't check what leaves the machine. Write it to a file in one call and send that file, by its full path, in the next call: the guard reads it then. No need to ask the user.
 ```
 
 An MCP write tool gets the same kind of reply with its name in place of "the command text":

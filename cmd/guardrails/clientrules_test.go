@@ -51,19 +51,19 @@ func TestMaskedCopyDirs(t *testing.T) {
 	withMaskedDirs(t, nil)
 	env := envAt(memState{}, t0, "/w")
 	cmd := `python3 q.py ~/.cache/masked/acme/x.parquet`
-	if d := decide(env, cmd); d.Kind() != "ask:raw-client-data" {
+	if d := decide(env, cmd); d.Kind() != "block:raw-client-data" {
 		t.Fatalf("nothing configured: %+v, want ask (no exemption)", d)
 	}
 	t.Setenv("CLAUDE_TOOLS_MASKED_DIRS", "~/.cache/masked/, /srv/masked")
 	loadClientRules()
 	t.Cleanup(func() { t.Setenv("CLAUDE_TOOLS_MASKED_DIRS", ""); loadClientRules() })
 	for _, c := range []string{cmd, `python3 q.py /home/u/.cache/masked/acme/x.parquet`, `python3 q.py /srv/masked/x.parquet`} {
-		if d := decide(env, c); d.Kind() == "ask:raw-client-data" {
+		if d := decide(env, c); d.Rule == "raw-client-data" {
 			t.Errorf("masked copy asked for %q", c)
 		}
 	}
 	for _, c := range []string{`python3 q.py /srv/other/x.parquet`, `python3 q.py masked/x.parquet`} {
-		if d := decide(env, c); d.Kind() != "ask:raw-client-data" {
+		if d := decide(env, c); d.Kind() != "block:raw-client-data" {
 			t.Errorf("%q: %+v, want ask", c, d)
 		}
 	}
@@ -80,10 +80,10 @@ func TestClientRulesFromEnv(t *testing.T) {
 		loadClientRules()
 	})
 	env := envAt(memState{}, t0, "/w")
-	if d := decide(env, `python3 q.py s3://acme-prod-clientdata/x.parquet`); d.Kind() != "ask:raw-client-data" {
+	if d := decide(env, `python3 q.py s3://acme-prod-clientdata/x.parquet`); d.Kind() != "block:raw-client-data" {
 		t.Errorf("bucket from env: %+v", d)
 	}
-	if d := decide(env, `python3 q.py /srv/masked/x.parquet`); d.Kind() == "ask:raw-client-data" {
+	if d := decide(env, `python3 q.py /srv/masked/x.parquet`); d.Rule == "raw-client-data" {
 		t.Errorf("masked dir from env still asked: %+v", d)
 	}
 }

@@ -150,6 +150,9 @@ The block runs in the plugin's Read hook (`large-read-guard`), not in `pre-tool-
 
 ## What passes
 
+- `ssh`, `scp` and `sftp` given a key to log in with: `-i ~/.ssh/id_ed25519` or
+  `-o IdentityFile=...`. Copying the key, or naming it in the remote command, still asks.
+- A secret-shaped value in the text of `cat > FILE <<'EOF'`, which does what the Write tool does.
 - `ls -l`, `stat`, `test`, `wc -l` and the other metadata commands on a protected file.
 - `grep` or `rg` with `-l`, `-c` or `-q` (or `--files`), which print file names or counts and
   no lines.

@@ -106,9 +106,9 @@ func decide(env *guardEnv, cmd string) decision {
 	if d := opaqueShell(cmd); d.Ask {
 		return d
 	}
-	// Python reading raw client data prints it unmasked: the user confirms.
+	// Python reading raw client data prints it unmasked: Claude is sent to duckdb, then the user confirms.
 	if d := rawClientDataRule(cmd); d.Ask && !env.Off["raw-client-data"] && !env.observed(d) {
-		return d
+		return rawClientDataOnce(env, cmd, d)
 	}
 	// Secret files: masked reads, the user confirms anything else (secretguard.go).
 	d := secretFileRule(env, cmd)
@@ -116,7 +116,7 @@ func decide(env *guardEnv, cmd string) decision {
 		return d
 	}
 	// Data leaving the machine: the user confirms PII, secrets and payloads the guard can't read (egressguard.go).
-	if e := egressRule(env, cmd); e.Ask && !env.Off["egress"] && !env.observed(e) {
+	if e := egressRule(env, cmd); (e.Ask || e.Exit == 2) && !env.Off["egress"] && !env.observed(e) {
 		return e
 	}
 	// Warnings that Claude can actually read: exit 0 + additionalContext.

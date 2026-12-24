@@ -103,18 +103,20 @@ running `guardrails` are all blocked. Reading the file passes.
 BLOCKED: PII rules (pii-columns.json) are the user's to edit, not the model's.
 ```
 
-### Raw client data: ASK
+### Raw client data: BLOCK, then ASK
 
 The mask only covers SQL clients, because it needs the column names. Python that reads data
-prints it unmasked. So, as its own family, `raw-client-data`, the guard asks before Python
-reads raw client data: a `python`, `python3.x`, `ipython` or `uv run python` command whose
+prints it unmasked. So, as its own family, `raw-client-data`, the guard stops Python
+before it reads raw client data: a `python`, `python3.x`, `ipython` or `uv run python` command whose
 text names a local `.parquet` path, or an `s3://` object in a bucket you listed.
 
 ```text
 ASK: Python reading raw client data (claims.parquet): its output is not PII-masked. Prefer the duckdb CLI, whose output is masked. Confirm with the user before running it.
 ```
 
-You approve or refuse. This check reads the command text only: a script that opens the
+The first try at a file is blocked, and Claude is pointed to the duckdb CLI, whose output is
+masked. If Claude tries the same file from Python again within 30 minutes, you get the prompt
+above and approve or refuse. This check reads the command text only: a script that opens the
 file by itself is not seen, and a parquet path that is a URL is not checked unless it is an
 S3 object in a configured bucket.
 
