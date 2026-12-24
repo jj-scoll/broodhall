@@ -1,5 +1,0 @@
-- guardrails: Python reading a local parquet file no longer prompts you straight away. Claude is sent to the duckdb CLI, whose output is masked, and you are asked only if it tries the same file from Python again. (#109)
-- guardrails: an upload the guard cannot read yet (a file the same command makes, or piped stdin) goes back to Claude to write first and send next, instead of prompting you. (#109)
-- guardrails: `ssh`, `scp` and `sftp` with `-i KEY` no longer ask, and neither does test text holding a fake secret written with `cat > FILE <<'EOF'`. (#109)
-- guardrails: `allowed_email_domains` also takes your own phone number, and a list of numbers in a loop is no longer read as a phone number. (#109)
-- guardrails: `gh repo edit --visibility public` now always asks first. (#109)

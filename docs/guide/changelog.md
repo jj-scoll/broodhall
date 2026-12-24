@@ -5,6 +5,14 @@ guardrails, memory and context-guard share one version; see
 [jj-scoll/rtk](https://github.com/jj-scoll/rtk). Each release's full notes are on
 [GitHub Releases](https://github.com/jj-scoll/broodhall/releases).
 
+## 1.12.17
+
+- guardrails: Python reading a local parquet file no longer prompts you straight away. Claude is sent to the duckdb CLI, whose output is masked, and you are asked only if it tries the same file from Python again. (#109)
+- guardrails: an upload the guard cannot read yet (a file the same command makes, or piped stdin) goes back to Claude to write first and send next, instead of prompting you. (#109)
+- guardrails: `ssh`, `scp` and `sftp` with `-i KEY` no longer ask, and neither does test text holding a fake secret written with `cat > FILE <<'EOF'`. (#109)
+- guardrails: `allowed_email_domains` also takes your own phone number, and a list of numbers in a loop is no longer read as a phone number. (#109)
+- guardrails: `gh repo edit --visibility public` now always asks first. (#109)
+
 ## 1.12.16
 
 - memory: `search`, `timeline`, `get_observations`, `get_tool_uses`, the work-state tools, the `smart_` tools and the session start context now have broodhall's own output format: plain lines, types written as words instead of icons, 24-hour times and ISO dates. Tool names, arguments, IDs and stored data are unchanged. (#104)
