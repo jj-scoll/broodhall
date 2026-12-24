@@ -5,6 +5,10 @@
 # unless every job here passes. The weekly run is for what breaks with no push: a test that
 # depends on today's date, or a new advisory against the pinned Go (GitHub stops schedules in a
 # repository with no activity for 60 days).
+# GitHub cancels a job that gets no runner in about 15 minutes, macOS arm64 ones are often
+# scarce, and one cancelled job stops a release. So a release run (the one that sets inputs.ref)
+# asks for none here: test runs on an Intel Mac, and memory leaves macOS to release.yml, which
+# runs the same tests on arm64. Pull requests and main run both on arm64.
 name: ci
 
 on:
@@ -35,7 +39,7 @@ jobs:
   test:
     strategy:
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: ${{ fromJSON(inputs.ref && '["ubuntu-latest", "macos-15-intel"]' || '["ubuntu-latest", "macos-latest"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     env:
@@ -118,11 +122,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-latest
-            ext_platform: linux_amd64
-          - os: macos-latest
-            ext_platform: osx_arm64
+        include: ${{ fromJSON(inputs.ref && '[{"os":"ubuntu-latest","ext_platform":"linux_amd64"}]' || '[{"os":"ubuntu-latest","ext_platform":"linux_amd64"},{"os":"macos-latest","ext_platform":"osx_arm64"}]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     env:
