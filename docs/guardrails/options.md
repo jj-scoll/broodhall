@@ -51,11 +51,12 @@ its own reads `CLAUDE_TOOLS_OFF` when `GUARDRAILS_OFF` is unset, and treats both
 | --- | --- |
 | Title | Your email addresses or domains |
 | Default | empty |
-| Description | Comma-separated addresses or @domains the egress guard treats as yours, such as @example.com. The domain of your global git user.email always counts. |
+| Description | Comma-separated addresses, @domains or phone numbers the egress guard treats as yours, such as @example.com or 555-123-4567. The domain of your global git user.email always counts. |
 
 Outside the plugin the same list is read from `GUARDRAILS_PII_ALLOW`.
 
-- In [Egress](egress.md), a full address matches that address, and `@example.com` matches the
+- In [Egress](egress.md), a phone number such as `555-123-4567` matches that number in any
+  spelling. A full address matches that address, and `@example.com` matches the
   domain and its subdomains. The domain of `git config --global user.email` always matches.
 - In the [PII](pii.md) mask, only full addresses stay readable (and your git address). An
   `@domain` entry has no effect there.

@@ -35,8 +35,8 @@ func TestRawClientDataAsk(t *testing.T) {
 	}
 	for _, c := range asks {
 		d := decide(env, c)
-		if d.Kind() != "ask:raw-client-data" || !strings.Contains(d.Msg, "duckdb CLI") {
-			t.Errorf("want ask:raw-client-data for %q, got %+v", c, d)
+		if d.Kind() != "block:raw-client-data" || !strings.Contains(d.Msg, "duckdb CLI") {
+			t.Errorf("want block:raw-client-data for %q, got %+v", c, d)
 		}
 	}
 	allows := []string{
@@ -50,7 +50,7 @@ func TestRawClientDataAsk(t *testing.T) {
 		`python3 -c "import duckdb; duckdb.sql('from read_json(\"t.jsonl\")')"`,
 	}
 	for _, c := range allows {
-		if d := decide(env, c); d.Kind() == "ask:raw-client-data" {
+		if d := decide(env, c); d.Rule == "raw-client-data" {
 			t.Errorf("unexpected ask for %q: %s", c, d.Msg)
 		}
 	}
@@ -60,11 +60,11 @@ func TestRawClientDataAsk(t *testing.T) {
 func TestRawClientDataNoBuckets(t *testing.T) {
 	withClientBuckets(t, nil)
 	env := envAt(memState{}, t0, "/w")
-	if d := decide(env, `uv run python q.py s3://acme-uat-clientdata/exports/`); d.Kind() == "ask:raw-client-data" {
+	if d := decide(env, `uv run python q.py s3://acme-uat-clientdata/exports/`); d.Rule == "raw-client-data" {
 		t.Errorf("S3 ask with no client buckets: %s", d.Msg)
 	}
-	if d := decide(env, `python3 q.py scratch/clients.parquet`); d.Kind() != "ask:raw-client-data" {
-		t.Errorf("local parquet: want ask:raw-client-data, got %+v", d)
+	if d := decide(env, `python3 q.py scratch/clients.parquet`); d.Kind() != "block:raw-client-data" {
+		t.Errorf("local parquet: want block:raw-client-data, got %+v", d)
 	}
 }
 

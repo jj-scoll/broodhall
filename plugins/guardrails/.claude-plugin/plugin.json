@@ -20,7 +20,7 @@
     "allowed_email_domains": {
       "type": "string",
       "title": "Your email addresses or domains",
-      "description": "Comma-separated addresses or @domains the egress guard treats as yours, such as @example.com. The domain of your global git user.email always counts.",
+      "description": "Comma-separated addresses, @domains or phone numbers the egress guard treats as yours, such as @example.com or 555-123-4567. The domain of your global git user.email always counts.",
       "default": ""
     },
     "observe": {

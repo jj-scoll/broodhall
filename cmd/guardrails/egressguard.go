@@ -103,6 +103,13 @@ type egressSend struct {
 	stdin bool
 }
 
+// egressUnwritten sends a payload the guard cannot read yet back to Claude, who can write it
+// to a file first and send that in the next call, where it is scanned.
+func egressUnwritten(what string) decision {
+	return decision{Exit: 2, Rule: "egress:unwritten", Msg: "BLOCKED: " + what + ", so the guard can't check what leaves the machine. " +
+		"Write it to a file in one call and send that file, by its full path, in the next call: the guard reads it then. No need to ask the user."}
+}
+
 func egressAsk(rule, why string) decision {
 	return decision{Ask: true, Rule: "egress:" + rule,
 		Msg: "ASK: this call sends data off the machine and " + why + " Confirm with the user before running it."}
@@ -219,7 +226,7 @@ func egressRule(env *guardEnv, cmd string) decision {
 				sends = append(sends, s)
 			case piped[st]:
 				if !ask.Ask {
-					ask = egressAsk("stdin", name+" uploads its stdin, fed by a pipe the guard can't read.")
+					ask = egressUnwritten(name + " uploads its stdin, fed by a pipe")
 				}
 			case fileIn != "":
 				sends = append(sends, egressSend{path: fileIn})
@@ -230,11 +237,11 @@ func egressRule(env *guardEnv, cmd string) decision {
 	if !egress {
 		return decision{}
 	}
-	if ask.Ask {
-		return ask
-	}
 	if d := egressScan(cmd, "the command text"); d.Ask {
 		return d
+	}
+	if ask.Rule != "" {
+		return ask
 	}
 	budget := newEgressBudget()
 	for _, s := range sends {
@@ -242,7 +249,9 @@ func egressRule(env *guardEnv, cmd string) decision {
 		switch {
 		case err != nil && written[s.path]:
 			continue // written from text in this command, which was scanned above
-		case err != nil:
+		case err != nil && !strings.Contains(s.path, "${"):
+			return egressUnwritten("this uploads " + s.path + ", which doesn't exist yet")
+		case err != nil: // a variable the command does not set: which file it is cannot be told
 			return egressAsk("unscanned", "uploads "+s.path+", which doesn't exist yet and isn't written from text in this command, so the guard can't read it.")
 		case fi.IsDir():
 			return egressAsk("unscanned", "uploads the directory "+s.path+", which the guard doesn't scan.")
@@ -299,10 +308,41 @@ func egressScan(text, where string) decision {
 		}
 		return egressAsk("email", where+" holds an outside email address (@"+d+").")
 	}
-	if phoneRE.MatchString(text) {
-		return egressAsk("phone", where+" holds a phone number.")
+	for _, at := range phoneRE.FindAllStringIndex(text, -1) {
+		if numberList(text, at[0], at[1]) {
+			continue
+		}
+		if !looked {
+			own, domain = egressOwn()
+			looked = true
+		}
+		number := phoneDigits(text[at[0]:at[1]])
+		if !slices.ContainsFunc(own, func(o string) bool { return !strings.Contains(o, "@") && phoneDigits(o) == number }) {
+			return egressAsk("phone", where+" holds a phone number.")
+		}
 	}
 	return decision{}
+}
+
+// phoneDigits is the last ten digits of s, so +1 (555) 123-4567 and 555.123.4567 compare equal.
+func phoneDigits(s string) string {
+	d := strings.Map(func(r rune) rune {
+		if r < '0' || r > '9' {
+			return -1
+		}
+		return r
+	}, s)
+	return d[max(0, len(d)-10):]
+}
+
+// numberList reports whether the phone-shaped text[start:end] is part of a longer list of
+// numbers, as in `for n in 288 653 1225 1273`: only spaces inside, and a number beside it.
+func numberList(text string, start, end int) bool {
+	if strings.ContainsAny(text[start:end], "+().-") {
+		return false
+	}
+	digit := func(i int) bool { return i >= 0 && i < len(text) && text[i] >= '0' && text[i] <= '9' }
+	return digit(start-1) || start > 0 && text[start-1] == ' ' && digit(start-2) || end < len(text) && text[end] == ' ' && digit(end+1)
 }
 
 // egressSends reports whether name with args sends data off the machine, and the local

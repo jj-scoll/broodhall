@@ -16,7 +16,7 @@ func TestGuardsOff(t *testing.T) {
 	defer func() { egressOwn = saved }()
 	withClientBuckets(t, testClientBuckets)
 	tests := []struct{ family, cmd, on string }{
-		{"raw-client-data", `uv run python q.py s3://acme-uat-clientdata/exports/`, "ask:raw-client-data"},
+		{"raw-client-data", `uv run python q.py s3://acme-uat-clientdata/exports/`, "block:raw-client-data"},
 		{"pii", `duckdb -cmd '.mode line' -c "from people"`, "block:duckdb-dot-command"},
 		{"session-url", `gh pr create --title t --body "fixes it ` + fakeSessionURL + `"`, "block:session-url"},
 		{"egress", `gh pr comment 1 -b "cc alex@other.org"`, "ask:egress:email"},

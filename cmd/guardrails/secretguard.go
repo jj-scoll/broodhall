@@ -548,7 +548,12 @@ func (g *secretGuard) scan(cmd string) secretScan {
 			}
 		}
 		var file, under bool
+		keys := identityArgs(words)
 		for i, w := range words[1:] {
+			if keys[i+1] {
+				cover(ce.Args[i+1])
+				continue
+			}
 			if path.Base(w) == mcpConfigName {
 				// Names handed on to be read: which file that is cannot be told.
 				if used[st] && (name == "find" || name == "fd" || name == "fdfind") {
@@ -777,9 +782,99 @@ func secretAsk(rule, why string) decision {
 	return decision{Ask: true, Rule: rule, Msg: "ASK: " + why + " Confirm with the user before running it."}
 }
 
+// sshValueFlags are the options of the ssh family that take a value, by their letter.
+var sshValueFlags = map[string]string{"ssh": "BbcDEeFIiJLlmOoPpQRSWw", "scp": "cDFiJloPSX", "sftp": "BbcDFiJloPRSsX"}
+
+// identityArgs is the indexes of words that hand an ssh client the key to log in with: -i FILE,
+// -iFILE and -o IdentityFile=FILE. The client uses the key and shows none of it. Only options
+// before the first operand count: later words are files to copy or the remote command.
+func identityArgs(words []string) map[int]bool {
+	at := len(words) - len(peelWrappers(words))
+	if at >= len(words) {
+		return nil
+	}
+	valued, ok := sshValueFlags[path.Base(words[at])]
+	if !ok {
+		return nil
+	}
+	keys := map[int]bool{}
+	for i := at + 1; i < len(words); i++ {
+		w := words[i]
+		if len(w) < 2 || w[0] != '-' || w == "--" {
+			break
+		}
+		j := strings.IndexAny(w[1:], valued)
+		if j < 0 {
+			continue // switches only
+		}
+		flag, value, in := w[1+j], w[2+j:], i
+		if value == "" {
+			if i++; i == len(words) {
+				break
+			}
+			value, in = words[i], i
+		}
+		name, _, _ := strings.Cut(value, "=")
+		if flag == 'i' || flag == 'o' && strings.EqualFold(name, "IdentityFile") {
+			keys[in] = true
+		}
+	}
+	return keys
+}
+
+// withoutFileText is cmd with the bodies of `cat > FILE <<EOF` blanked. That is the Write
+// tool's job done in Bash, and Write does not ask about the text it is given. A body that
+// expands anything stays, and so does one that goes to a device or that cat prints.
+func withoutFileText(cmd string) string {
+	f, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(cmd), "")
+	if err != nil {
+		return cmd
+	}
+	out := []byte(cmd)
+	syntax.Walk(f, func(n syntax.Node) bool {
+		st, ok := n.(*syntax.Stmt)
+		if !ok {
+			return true
+		}
+		ce, _ := st.Cmd.(*syntax.CallExpr)
+		if ce == nil || len(ce.Args) != 1 || wordText(ce.Args[0]) != "cat" {
+			return true
+		}
+		toFile := false
+		var body *syntax.Word
+		for _, r := range st.Redirs {
+			switch r.Op {
+			case syntax.Hdoc, syntax.DashHdoc:
+				body = r.Hdoc
+			case syntax.RdrOut, syntax.AppOut, syntax.RdrClob:
+				if r.N == nil || r.N.Value == "1" {
+					toFile = !strings.HasPrefix(path.Clean(wordText(r.Word)), "/dev/")
+				}
+			}
+		}
+		if !toFile || body == nil || slices.ContainsFunc(body.Parts, func(p syntax.WordPart) bool {
+			_, lit := p.(*syntax.Lit)
+			return !lit
+		}) {
+			return true
+		}
+		for i := body.Pos().Offset(); i < body.End().Offset(); i++ {
+			if out[i] != '\n' {
+				out[i] = ' '
+			}
+		}
+		return true
+	})
+	return string(out)
+}
+
 // secretFileRule is the decide() half: ask, the mask note, or nothing.
 func secretFileRule(env *guardEnv, cmd string) decision {
-	if m := scanSecrets(cmd); len(m) > 0 {
+	m := scanSecrets(cmd)
+	if len(m) > 0 {
+		m = scanSecrets(withoutFileText(cmd))
+	}
+	if len(m) > 0 {
 		return secretAsk("secret-arg:"+strings.ToLower(strings.ReplaceAll(m[0].Pattern, " ", "-")),
 			"the command holds a secret-shaped value ("+m[0].Pattern+" "+m[0].Redacted+"). Prefer a file or variable the tool reads itself.")
 	}

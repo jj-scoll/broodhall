@@ -20,6 +20,36 @@ var (
 	pythonRE     = regexp.MustCompile(`^i?python[0-9.]*$`)
 )
 
+// rawClientDataRef is the client data cmd names: an object in a configured bucket, or a
+// local parquet file that is not a masked copy. "" when it names none.
+func rawClientDataRef(cmd string) string {
+	ref := ""
+	if clientDataS3RE != nil {
+		ref = clientDataS3RE.FindString(cmd)
+	}
+	for _, p := range parquetRefRE.FindAllString(cmd, -1) {
+		if ref != "" {
+			break
+		}
+		if !strings.Contains(p, "://") && !isMaskedCopy(p) {
+			ref = p
+		}
+	}
+	return ref
+}
+
+// rawClientDataOnce turns the first ask for a file into a block that names the masked way to
+// read it, which Claude can take without the user. A second try at the same file asks.
+func rawClientDataOnce(env *guardEnv, cmd string, ask decision) decision {
+	key := "raw-client-data:" + rawClientDataRef(cmd)
+	if env.State == nil || env.seen(key) {
+		return ask
+	}
+	env.mark(key)
+	return decision{Exit: 2, Rule: ask.Rule, Msg: "BLOCKED: Python prints raw client data (" + rawClientDataRef(cmd) + ") unmasked. " +
+		"Query it with the duckdb CLI instead, whose output is masked. If only Python can do this, run the command again: the user is then asked."}
+}
+
 func rawClientDataRule(cmd string) decision {
 	cmds, ok := parseShell(cmd)
 	if !ok {
@@ -35,18 +65,7 @@ func rawClientDataRule(cmd string) decision {
 	if !py {
 		return decision{}
 	}
-	ref := ""
-	if clientDataS3RE != nil {
-		ref = clientDataS3RE.FindString(cmd)
-	}
-	for _, p := range parquetRefRE.FindAllString(cmd, -1) {
-		if ref != "" {
-			break
-		}
-		if !strings.Contains(p, "://") && !isMaskedCopy(p) {
-			ref = p
-		}
-	}
+	ref := rawClientDataRef(cmd)
 	if ref == "" {
 		return decision{}
 	}
