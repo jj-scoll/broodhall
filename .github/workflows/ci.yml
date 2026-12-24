@@ -54,9 +54,13 @@ jobs:
       - run: go vet ./cmd/guardrails/... ./internal/...
       # Compile the test binary in its own step, so step times split build from run.
       - run: go test -run '^$' ./cmd/guardrails/... ./internal/...
-      - run: |
+      # These two fail when they take too long, and an Intel Mac runner is sometimes three times
+      # slower than usual. They still run on Linux in every run, and on arm64 in pull requests.
+      - env:
+          SKIP: ${{ matrix.os == 'macos-15-intel' && '^(TestScriptWritesStaysFast|TestManyDifferentSecretsStayFast)$' || '' }}
+        run: |
           set -o pipefail
-          go test -v ./cmd/guardrails/... ./internal/... | tee "$RUNNER_TEMP/go-test.log"
+          go test -v -skip "$SKIP" ./cmd/guardrails/... ./internal/... | tee "$RUNNER_TEMP/go-test.log"
       - name: Slowest tests
         if: always()
         run: |
