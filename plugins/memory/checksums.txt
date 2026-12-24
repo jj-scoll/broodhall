@@ -1,0 +1,7 @@
+# version 1.12.18
+# sha256 of this version's release archives. The release writes this file
+# (.github/scripts/pin-checksums.sh) and scripts/run.sh checks its download against it.
+1aec04534faba530240ee4a4ea70cc2c424f3535430c3044f8ff2826fe6de254  memory_darwin_amd64.tar.xz
+36860e17655b30cd98789bf5294b1afcd99bebb108acacd01cb96d79fbab762f  memory_darwin_arm64.tar.xz
+e0ddf815ef776c2455be3605a364ad79d25be2e3bc7baadbff2960da5e41a9d3  memory_linux_amd64.tar.xz
+82429d3cab259bde041700a6d427dff6c94077a2f79017c4cda568cbfa4b904c  memory_linux_arm64.tar.xz
